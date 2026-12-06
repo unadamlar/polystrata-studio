@@ -180,7 +180,24 @@ def effective_args(c):
 
 def model_path(c):
     a = [str(x) for x in c["args"]]
-    return a[a.index("--model") + 1] if "--model" in a[:-1] else None
+    flag = next((f for f in ("--model", "--native") if f in a[:-1]), None)     # strata-poly / the Strata engine
+    return a[a.index(flag) + 1] if flag else None
+
+
+def poly(c):
+    """Whether the model runs on strata-poly, the engine the settings list describes; other engines' flags are text."""
+    return Path(str((c or {}).get("exe") or "strata-poly")).name.startswith("strata-poly")
+
+
+def flag_lines(tokens):
+    """Engine flags as text, one flag and its value per line."""
+    lines = []
+    for t in tokens:
+        if t.startswith("--") or not lines:
+            lines.append([t])
+        else:
+            lines[-1].append(t)
+    return "\n".join(shlex.join(l) for l in lines)
 
 
 SHARD = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
@@ -346,11 +363,15 @@ def gpu_memory(index=0):
         return used, total
     except (OSError, ValueError, subprocess.TimeoutExpired):
         pass
-    cards = sorted(Path("/sys/class/drm").glob("card[0-9]*/device/mem_info_vram_total"))
+    devices = []                                    # AMD: in HIP's order (PolyStrata's numbers), integrated GPUs too
     try:
-        d = cards[index].parent
+        for node in sorted(Path("/sys/class/kfd/kfd/topology/nodes").glob("[0-9]*"), key=lambda n: int(n.name)):
+            props = dict(l.split(" ", 1) for l in (node / "properties").read_text().splitlines() if " " in l)
+            if int(props.get("gfx_target_version", 0)) and int(props.get("simd_count", 0)):
+                devices.append(Path(f"/sys/class/drm/renderD{props['drm_render_minor'].strip()}/device"))
+        d = devices[index]
         return (int((d / "mem_info_vram_used").read_text()) >> 20, int((d / "mem_info_vram_total").read_text()) >> 20)
-    except (IndexError, OSError, ValueError):
+    except (IndexError, OSError, ValueError, KeyError):
         return None
 
 
@@ -381,18 +402,19 @@ def write_config(p, c):
 
 def repoint(p, c, new):
     """Point a config at its moved model (a move, not a hand edit: setup's own record changes too)."""
-    old = model_path(c)
+    moved = dict(zip(map(str, shards(model_path(c))), map(str, shards(new))))   # every file: --ple-gguf names shard 2
     for key in ("args", "args_written", "user_args"):
         if isinstance(c.get(key), list):
-            c[key] = [str(new) if str(x) == old else x for x in c[key]]
+            c[key] = [moved.get(str(x), x) for x in c[key]]
     write_config(p, c)
 
 
-def parse_args(args):
-    """(setup-written flags, {flag: value or True}, other flags) of a config's "args"."""
+def parse_args(args, known=True):
+    """(setup-written flags, {flag: value or True}, other flags) of a config's "args". known=False: no flag is one
+    of the settings list's (another engine's config)."""
     a, setup, vals, other, i = [str(x) for x in args], [], {}, [], 0
     while i < len(a):
-        s = ALL.get(a[i])
+        s = ALL.get(a[i]) if known else None
         n = (1 if s.kind in ("flag", "noflag") else 2) if s else (2 if i + 1 < len(a) and not a[i + 1].startswith("--") else 1)
         chunk = a[i:i + n]
         if a[i] in SETUP_FLAGS:
@@ -686,10 +708,10 @@ class Section(QWidget):
         lay.addLayout(head)
         for r in self.rows:
             lay.addWidget(r)
-        self.last = ("", False, False)
+        self.last = ("", False, False, True)
 
-    def filter(self, text, advanced, only_changed):
-        self.last = (text, advanced, only_changed)
+    def filter(self, text, advanced, only_changed, engine=True):
+        self.last = (text, advanced, only_changed, engine)
         n = sum(r.is_changed() for r in self.rows)
         open_ = self.head.isChecked()
         self.head.setArrowType(Qt.ArrowType.DownArrow if open_ else Qt.ArrowType.RightArrow)
@@ -699,7 +721,7 @@ class Section(QWidget):
         shown = 0
         for r in self.rows:
             vis = r.matches(text) and (advanced or not r.s.advanced or r.is_changed() or bool(text)) \
-                and (not only_changed or r.is_changed())
+                and (not only_changed or r.is_changed()) and (engine or not r.s.key.startswith("--"))
             r.setVisible(open_ and vis)
             shown += vis
         self.setVisible(shown > 0)
@@ -848,11 +870,22 @@ class Manager(QWidget):
         for sec in self.sections:
             body.addWidget(sec)
         body.addSpacing(8)
-        body.addWidget(QLabel("OTHER ENGINE FLAGS", objectName="caption"))
-        self.other = QLineEdit(placeholderText="Flags this list doesn't cover, e.g. --some-flag 4")
+        self.other_caption = QLabel("OTHER ENGINE FLAGS", objectName="caption")
+        engine_help = QPushButton("The engine's own list of flags", objectName="small")
+        engine_help.clicked.connect(self.engine_help)
+        cap = QHBoxLayout()
+        cap.addWidget(self.other_caption, 1)
+        cap.addWidget(engine_help)
+        body.addLayout(cap)
+        self.other_note = QLabel(wordWrap=True, objectName="help")
+        body.addWidget(self.other_note)
+        self.other = QPlainTextEdit(placeholderText="Flags this list doesn't cover, one per line, e.g. --some-flag 4")
+        self.other.setFont(mono)
+        self.other.setMinimumHeight(70)
         self.other.textChanged.connect(self.on_change)
         body.addWidget(self.other)
-        body.addWidget(QLabel(NOT_SHOWN, wordWrap=True, objectName="help"))
+        self.not_shown = QLabel(NOT_SHOWN, wordWrap=True, objectName="help")
+        body.addWidget(self.not_shown)
         body.addStretch()
         self.settings_w = QWidget(objectName="settings")
         self.settings_w.setLayout(body)
@@ -949,7 +982,7 @@ class Manager(QWidget):
         return next(((p, c) for p, c in self.cfgs if p.name == name), (None, None))
 
     def current_state(self):
-        return {k: r.get() for k, r in self.rows.items()}, self.other.text().strip()
+        return {k: r.get() for k, r in self.rows.items()}, self.other.toPlainText().split()
 
     def dirty(self):
         return self.loaded is not None and self.current_state() != self.loaded
@@ -969,10 +1002,17 @@ class Manager(QWidget):
         ctx = context(c)
         for r in self.rows.values():
             r.apply(ctx)
-        setup, vals, other = parse_args(effective_args(c))
+        setup, vals, other = parse_args(effective_args(c), poly(c))
         for key, r in self.rows.items():
             r.set(stored_value(c, key, vals))
-        self.other.setText(shlex.join(other))
+        self.other.setPlainText(flag_lines(other))
+        self.other.setFixedHeight(min(320, 24 + 17 * max(2, len(flag_lines(other).splitlines()))))
+        self.other_caption.setText("OTHER ENGINE FLAGS" if poly(c) else "ENGINE FLAGS")
+        self.other_note.setText("" if poly(c) else
+                                f"This model runs on {Path(str(c.get('exe'))).name}, not strata-poly, so its engine "
+                                "flags are edited here as text. The settings above are the server's and apply to it.")
+        self.other_note.setVisible(not poly(c))
+        self.not_shown.setVisible(poly(c))
         self.show_files(p, c)
         self.loading = False
         self.loaded = self.current_state()
@@ -1040,7 +1080,9 @@ class Manager(QWidget):
         self.model_file.setText(Path(m).name if m else "?")
         self.model_file.setToolTip(f"Model file: {m or '?'}\nSettings file: {p}")
         while self.meta_grid.count():
-            self.meta_grid.takeAt(0).widget().deleteLater()
+            old = self.meta_grid.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
         rows = model_info(m) if m else []
         for i, (k, v) in enumerate(rows or [("", "The model file can't be read.")]):
             key, val = QLabel(k, objectName="muted"), QLabel(v, wordWrap=True)
@@ -1075,7 +1117,8 @@ class Manager(QWidget):
 
     def refilter(self):
         for sec in self.sections:
-            sec.filter(self.search.text(), self.advanced.isChecked(), self.only_changed.isChecked())
+            sec.filter(self.search.text(), self.advanced.isChecked(), self.only_changed.isChecked(),
+                       poly(self.selected()[1]))
         self.no_match.setVisible(bool(self.cfgs) and not any(sec.isVisibleTo(self.settings_w) for sec in self.sections))
 
     def on_change(self):
@@ -1103,8 +1146,8 @@ class Manager(QWidget):
             return
         c = json.loads(json.dumps(c))                 # edit a copy: a refused save leaves the loaded config as it was
         try:
-            other = shlex.split(self.other.text())
-            setup, _, _ = parse_args(effective_args(c))
+            other = shlex.split(self.other.toPlainText())
+            setup, _, _ = parse_args(effective_args(c), poly(c))
             args, sampling = list(setup), dict(c.get("sampling") or {})
             for key, r in self.rows.items():
                 v = r.get()
@@ -1370,6 +1413,22 @@ class Manager(QWidget):
     def setup(self, args, title):
         if self.before_setup():
             self.run(str(ROOT / "setup.sh"), args, title)
+
+    def engine_help(self):
+        p, c = self.selected()
+        if not c:
+            return
+        env = dict(os.environ)
+        if c.get("lib_dirs"):
+            env["LD_LIBRARY_PATH"] = os.pathsep.join([*map(str, c["lib_dirs"]), env.get("LD_LIBRARY_PATH", "")])
+        try:
+            r = subprocess.run([str(c["exe"]), "--help"], capture_output=True, text=True, timeout=20, env=env,
+                               cwd=c.get("cwd") or str(TERM))
+            text = r.stdout + r.stderr
+        except (OSError, KeyError, subprocess.TimeoutExpired) as e:
+            text = f"Couldn't run the engine: {e}"
+        self.setup_log.setPlainText(f"$ {c.get('exe')} --help\n{text}")
+        self.tabs.setCurrentWidget(self.setup_log)
 
     # ---- Download models page
     def root(self):

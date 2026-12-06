@@ -711,7 +711,7 @@ class Manager(QWidget):
         run.addWidget(self.stop_btn)
         self.maint = []
         for text, fn in (("Check for updates", self.check_updates), ("Update PolyStrata", self.update),
-                         ("Undo engine update", self.rollback), ("Download models…", self.show_discover),
+                         ("Undo engine update", self.rollback),
                          ("Remove model from list", self.remove_model)):
             b = QPushButton(text, objectName="flat")
             b.clicked.connect(fn)
@@ -726,8 +726,17 @@ class Manager(QWidget):
         self.update_note = QLabel(objectName="muted", wordWrap=True)
         self.update_note.setContentsMargins(8, 0, 0, 0)
         self.update_state = None                            # (changes waiting or None, when checked)
-        side, side_lay = card("sidebar", brand, QLabel("MY MODELS", objectName="caption"), self.models, run, self.chat_btn)
+        self.nav = []                                   # the pages, always reachable from the sidebar
+        for i, text in enumerate(("My models", "Download models")):
+            b = QPushButton(text, objectName="nav", checkable=True, autoExclusive=True, checked=i == 0,
+                            cursor=Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _, i=i: self.show_discover() if i else self.pages.setCurrentIndex(0))
+            self.nav.append(b)
+        side, side_lay = card("sidebar", brand, *self.nav, QLabel("MY MODELS", objectName="caption"), self.models, run,
+                              self.chat_btn)
         side_lay.insertSpacing(1, 8)
+        side_lay.insertSpacing(4, 8)
+        self.models.itemClicked.connect(lambda _: self.pages.setCurrentIndex(0))   # a model card opens its page
         side_lay.addSpacing(10)
         side_lay.addWidget(QLabel("POLYSTRATA", objectName="caption"))
         for b in (self.maint[3], self.update_btn, self.maint[0], self.maint[2], self.remove_btn):
@@ -868,6 +877,7 @@ class Manager(QWidget):
         self.pages = QStackedWidget()
         self.pages.addWidget(split)
         self.pages.addWidget(disc)
+        self.pages.currentChanged.connect(lambda i: self.nav[i].setChecked(True))
         root = QHBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
         root.setSpacing(10)
@@ -876,6 +886,8 @@ class Manager(QWidget):
 
         QShortcut(QKeySequence.StandardKey.Save, self, activated=lambda: self.dirty() and self.save())
         QShortcut(QKeySequence.StandardKey.Find, self, activated=self.search.setFocus)
+        for keys in (QKeySequence.StandardKey.Back, QKeySequence(Qt.Key.Key_Escape)):
+            QShortcut(keys, self, activated=lambda: self.pages.setCurrentIndex(0))
         st = QSettings("polystrata", "manager")
         if (geo := st.value("geometry")):
             self.restoreGeometry(geo)
@@ -1482,6 +1494,10 @@ class Manager(QWidget):
                 f.replace(dest / f.name)
         self.loaded = None
         self.refresh_models()
+
+    def mousePressEvent(self, e):                       # the mouse's back button
+        if e.button() == Qt.MouseButton.BackButton:
+            self.pages.setCurrentIndex(0)
 
     def closeEvent(self, e):
         if self.discover.run.running():

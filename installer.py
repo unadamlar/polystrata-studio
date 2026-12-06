@@ -597,7 +597,7 @@ class Discover(QWidget):
         super().__init__()
         self.host, self.cat, self.community, self.target = host, None, None, None
         self.background = Background()
-        back = QPushButton("‹  My models", objectName="flat")
+        back = QPushButton("←  Back", toolTip="Back to my models (Esc)", cursor=Qt.CursorShape.PointingHandCursor)
         back.clicked.connect(self.back.emit)
         self.pc = QLabel(objectName="muted")
         own = QPushButton("Use model files I already have…")
@@ -625,6 +625,7 @@ class Discover(QWidget):
         self.families = QListWidget()
         self.families.setItemDelegate(Cards(self.families))
         self.families.setMouseTracking(True)
+        self.families.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.families.currentItemChanged.connect(self.entry_changed)
         self.title = QLabel(objectName="title")
         self.about = QLabel(wordWrap=True, objectName="muted")

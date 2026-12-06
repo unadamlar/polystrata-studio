@@ -713,7 +713,7 @@ class Discover(QWidget):
             self.context.addItem(f"{n // 1024}K tokens", n)
         self.fill_list()
         self.show_family(rec.get("family"), rec.get("model"))
-        if self.community is None:
+        if not isinstance(self.community, dict) and self.community != "searching":   # first time, or it failed
             self.community = "searching"
             self.background.run(lambda: community_models(self.fams.values()), self.found)
 

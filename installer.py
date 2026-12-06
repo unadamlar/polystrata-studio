@@ -88,7 +88,7 @@ def data_dir(root):
 def mcp_call(script, tool, args=None):
     """One tool call to PolyStrata's MCP server over stdin/stdout."""
     msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
-             "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "polystrata-manager", "version": "1"}}},
+             "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "polystrata-studio", "version": "1"}}},
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}]
     out = subprocess.run([sys.executable, str(script)], input="".join(json.dumps(m) + "\n" for m in msgs),
@@ -496,7 +496,7 @@ class Discover(QWidget):
         rec = self.cat.get("recommendation") or {}
         self.rec.setText(f"<b>Recommended for this PC:</b> {rec.get('title', '?')} · {rec.get('download_gb', '?')} GB download"
                          if rec else "<b>No recommendation for this PC.</b>")
-        self.rec_why.setText(" ".join([rec.get("why", ""), *rec.get("notes", [])]).strip())
+        self.rec_why.setText(" ".join(t.strip().rstrip(".") + "." for t in [rec.get("why", ""), *rec.get("notes", [])] if t.strip()))
         self.rec_btn.setVisible(bool(rec))
         rank = lambda f: (f["family"] != rec.get("family"), f["experimental"], not any(s["on_this_pc"] == "fits" for s in f["sizes"]))
         self.fams = sorted(self.cat["families"], key=rank)

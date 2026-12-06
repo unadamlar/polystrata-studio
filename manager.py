@@ -64,7 +64,7 @@ ACCENT = "#7c6cf6"
 
 def style():
     """The dark theme (after LM Studio). Writes the toggle-switch pictures it uses to the cache folder."""
-    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "polystrata-manager"
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "polystrata-studio"
     cache.mkdir(parents=True, exist_ok=True)
     for name, fill, x, knob in (("on", ACCENT, 21, "#ffffff"), ("off", "#3a3a42", 11, "#a1a1aa")):
         (cache / f"switch-{name}.svg").write_text(
@@ -753,7 +753,7 @@ def card(name, *layouts_or_widgets):
 class Manager(QWidget):
     def __init__(self):
         super().__init__(objectName="root")
-        self.setWindowTitle("PolyStrata")
+        self.setWindowTitle("PolyStrata Studio")
         self.resize(1440, 900)
         self.cfgs, self.proc, self.loaded, self.loading, self.cur = [], None, None, False, -1
         self.srv, self.started_at = {}, None
@@ -1541,8 +1541,8 @@ class Manager(QWidget):
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyle("Fusion")                              # draws every widget itself, so the dark theme looks the same on any desktop
-    app.setDesktopFileName("polystrata-manager")
-    app.setWindowIcon(QIcon(str(Path(__file__).resolve().with_name("polystrata-manager.svg"))))
+    app.setDesktopFileName("polystrata-studio")
+    app.setWindowIcon(QIcon(str(Path(__file__).resolve().with_name("polystrata-studio.svg"))))
     app.setStyleSheet(style())
     windows = []
 

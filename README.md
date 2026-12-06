@@ -1,4 +1,4 @@
-# PolyStrata manager
+# PolyStrata Studio
 
 A desktop app for [PolyStrata](https://github.com/simplexai-labs/PolyStrata), in the spirit of LM Studio. It can:
 
@@ -32,14 +32,14 @@ A desktop app for [PolyStrata](https://github.com/simplexai-labs/PolyStrata), in
 Needs Linux and Python 3 with PyQt6. NVIDIA or AMD graphics, as PolyStrata itself needs.
 
 ```bash
-git clone https://github.com/unadamlar/polystrata-manager.git
+git clone https://github.com/unadamlar/polystrata-studio.git
 ```
 
 ```bash
-sh polystrata-manager/install.sh
+sh polystrata-studio/install.sh
 ```
 
-`install.sh` adds "PolyStrata" to the app menu (no root needed) and says which package to install if PyQt6 is missing. You can also run the app directly with `python3 manager.py`.
+`install.sh` adds "PolyStrata Studio" to the app menu (no root needed) and says which package to install if PyQt6 is missing. You can also run the app directly with `python3 manager.py`.
 
 ## Finding PolyStrata
 

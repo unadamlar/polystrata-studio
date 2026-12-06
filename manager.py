@@ -1,0 +1,1509 @@
+#!/usr/bin/env python3
+"""PolyStrata manager: start and stop models, edit every setting with explanations, update PolyStrata."""
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import signal
+import struct
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+from PyQt6.QtCore import QProcess, QSettings, Qt, QTimer, QUrl
+from PyQt6.QtGui import QColor, QDesktopServices, QDoubleValidator, QFont, QIcon, QIntValidator, QKeySequence, QShortcut, QTextCursor
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                             QLayout, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                             QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout,
+                             QWidget)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from schema import NOT_SHOWN, SECTIONS, SETUP_FLAGS  # noqa: E402
+from installer import Discover, Welcome  # noqa: E402
+
+POLY_SETTINGS = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "polystrata" / "settings.json"
+
+
+def is_install(d):
+    return (Path(d) / "terminal" / "serve" / "server.py").is_file()
+
+
+def find_root():
+    """The PolyStrata folder: $POLYSTRATA_DIR, the one picked here before, PolyStrata's own list of installs, or a usual
+    place. None if there is none."""
+    picked = QSettings("polystrata", "manager").value("root")
+    try:
+        installs = [Path(t).parent for t in json.loads(POLY_SETTINGS.read_text()).get("installs", [])]
+    except (OSError, ValueError, AttributeError):
+        installs = []
+    home = Path.home()
+    for d in [os.environ.get("POLYSTRATA_DIR"), picked, *installs, home / "PolyStrata", home / "polystrata",
+              home / "models" / "PolyStrata", home / ".local" / "share" / "PolyStrata"]:
+        if d and is_install(Path(d).expanduser()):
+            return Path(d).expanduser()
+    return None
+
+
+ROOT = find_root() or Path.home() / "PolyStrata"
+TERM = ROOT / "terminal"
+
+
+def set_root(d):
+    global ROOT, TERM
+    ROOT, TERM = Path(d), Path(d) / "terminal"
+    QSettings("polystrata", "manager").setValue("root", str(d))
+UNIT = os.environ.get("POLYSTRATA_UNIT", "polystrata")     # the systemd user service models run as
+ALL = {s.key: s for _, ss in SECTIONS for s in ss}
+CONTROL_W = 210        # width of every setting's control, so they line up in one column
+ACCENT = "#7c6cf6"
+
+
+def style():
+    """The dark theme (after LM Studio). Writes the toggle-switch pictures it uses to the cache folder."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "polystrata-manager"
+    cache.mkdir(parents=True, exist_ok=True)
+    for name, fill, x, knob in (("on", ACCENT, 21, "#ffffff"), ("off", "#3a3a42", 11, "#a1a1aa")):
+        (cache / f"switch-{name}.svg").write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="18"><rect width="32" height="18" rx="9" '
+            f'fill="{fill}"/><circle cx="{x}" cy="9" r="6.5" fill="{knob}"/></svg>')
+    return """
+QWidget { background: transparent; color: #e4e4e7; }
+QWidget#root { background: #141417; }
+QFrame#sidebar, QFrame#center, QFrame#panel { background: #1c1c20; border-radius: 10px; }
+QDialog, QMessageBox, QFileDialog, QMenu { background: #1c1c20; }
+QLabel#caption { color: #8b8b94; font-size: 8pt; font-weight: 700; }
+QLabel#status { font-size: 11pt; }
+QLabel#muted, QLabel#help, QLabel#flag { color: #8b8b94; }
+QLabel#flag { font-family: monospace; font-size: 8pt; }
+QLabel#rec { color: #6ee7a8; }
+QLabel#badge { background: ACCENT; color: white; border-radius: 7px; padding: 0 6px; font-size: 8pt; font-weight: 700; }
+QLabel#rowtitle[changed="true"] { color: #c4bcff; font-weight: 600; }
+QFrame#row { border-left: 2px solid transparent; border-radius: 6px; }
+QFrame#row:hover { background: #24242a; }
+QFrame#row[changed="true"] { background: rgba(124, 108, 246, 30); border-left: 2px solid ACCENT; }
+QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QListWidget {
+    background: #25252a; border: 1px solid #33333a; border-radius: 6px; padding: 3px 6px;
+    selection-background-color: #5b4ee6; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: ACCENT; }
+QComboBox::drop-down { border: none; width: 18px; }
+QComboBox QAbstractItemView { background: #25252a; border: 1px solid #33333a; selection-background-color: #5b4ee6; }
+QPlainTextEdit { font-size: 9pt; }
+QListWidget { padding: 4px; }
+QListWidget::item { padding: 7px 6px; border-radius: 6px; }
+QListWidget::item:selected { background: #2e2a58; color: white; }
+QListWidget::item:hover:!selected { background: #24242a; }
+QPushButton { background: #2a2a31; border: 1px solid #36363e; border-radius: 6px; padding: 5px 12px; }
+QPushButton:hover { background: #33333b; }
+QPushButton:disabled { color: #5a5a64; background: #1f1f24; border-color: #2a2a31; }
+QPushButton#primary { background: #6656f0; border-color: #6656f0; color: white; font-weight: 600; }
+QPushButton#primary:hover { background: #7566f3; }
+QPushButton#primary:disabled { background: #2f2b5c; border-color: #2f2b5c; color: #8f89c4; }
+QPushButton#flat { background: transparent; border: none; text-align: left; padding: 5px 4px; color: #c8c8d0; }
+QPushButton#flat:hover { background: #24242a; }
+QPushButton#flat:disabled { color: #5a5a64; }
+QPushButton#small { padding: 2px 8px; font-size: 8pt; }
+QToolButton { background: transparent; border: none; color: #8b8b94; }
+QToolButton:hover { color: #e4e4e7; }
+QToolButton#info { font-size: 11pt; min-width: 14px; }
+QToolButton#reset { font-size: 11pt; color: ACCENT; min-width: 16px; }
+QToolButton#section { color: #a1a1aa; font-weight: 700; font-size: 8pt; padding: 4px 0; }
+QCheckBox { spacing: 6px; }
+QCheckBox::indicator { width: 32px; height: 18px; }
+QCheckBox::indicator:unchecked { image: url(OFF); }
+QCheckBox::indicator:checked { image: url(ON); }
+QSlider::groove:horizontal { height: 4px; background: #33333a; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: ACCENT; border-radius: 2px; }
+QSlider::handle:horizontal { background: #e4e4e7; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }
+QProgressBar { background: #2a2a31; border: none; border-radius: 3px; }
+QProgressBar::chunk { background: ACCENT; border-radius: 3px; }
+QTabWidget::pane { border: none; }
+QTabBar::tab { background: transparent; color: #8b8b94; padding: 6px 12px; border: none; }
+QTabBar::tab:selected { color: #e4e4e7; border-bottom: 2px solid ACCENT; }
+QFrame#problem { background: rgba(239, 68, 68, 28); border: 1px solid #7f2a2a; border-radius: 8px; }
+QScrollArea { border: none; background: transparent; }
+QScrollBar:vertical { background: transparent; width: 8px; }
+QScrollBar::handle:vertical { background: #3a3a42; border-radius: 4px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+QSplitter::handle:horizontal { background: #141417; width: 10px; }
+QSplitter#logsplit::handle { background: #2a2a31; height: 4px; margin: 2px 40%; border-radius: 2px; }
+QSplitter#logsplit::handle:hover { background: #7c6cf6; }
+QLabel#title { font-size: 15pt; font-weight: 600; }
+QLabel#problemtext { background: rgba(239, 68, 68, 28); border: 1px solid #7f2a2a; border-radius: 8px; padding: 8px; }
+QFrame#recbox { background: rgba(124, 108, 246, 30); border: 1px solid #4a3fb0; border-radius: 8px; }
+QTreeWidget { background: #25252a; border: 1px solid #33333a; border-radius: 6px; alternate-background-color: #222227; }
+QTreeWidget::item { padding: 4px 2px; }
+QTreeWidget::item:selected { background: #2e2a58; color: white; }
+QHeaderView::section { background: #1c1c20; color: #8b8b94; border: none; padding: 4px; font-size: 8pt; font-weight: 700; }
+QToolTip { background: #2a2a31; color: #e4e4e7; border: 1px solid #3a3a42; padding: 6px; }
+""".replace("ACCENT", ACCENT).replace("OFF", str(cache / "switch-off.svg")).replace("ON", str(cache / "switch-on.svg"))
+
+
+# ---- config files
+
+def configs():
+    out = []
+    for p in sorted(TERM.glob("strata-*.json")):
+        try:
+            c = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(c, dict) and "exe" in c and "args" in c:
+            out.append((p, c))
+    return out
+
+
+def label_of(p, c):
+    return c.get("display_name") or c.get("model_name") or p.stem
+
+
+def groups(args):
+    """An argument list split into [flag, values...] groups."""
+    out = []
+    for a in map(str, args or []):
+        if a.startswith("--") or not out:
+            out.append([a])
+        else:
+            out[-1].append(a)
+    return out
+
+
+def effective_args(c):
+    """"args" with "user_args" on top: what the server actually starts the engine with."""
+    user = groups(c.get("user_args"))
+    mine = {g[0] for g in user}
+    return [t for g in groups(c["args"]) if g[0] not in mine for t in g] + [t for g in user for t in g]
+
+
+def model_path(c):
+    a = [str(x) for x in c["args"]]
+    return a[a.index("--model") + 1] if "--model" in a[:-1] else None
+
+
+SHARD = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
+
+
+def shards(model):
+    """Every file of a model, from its first file (…-00001-of-00003.gguf) or a single .gguf."""
+    p = Path(model)
+    m = SHARD.search(p.name)
+    if not m:
+        return [p]
+    n = int(m.group(2))
+    return [p.with_name(SHARD.sub(f"-{i:05d}-of-{n:05d}.gguf", p.name)) for i in range(1, n + 1)]
+
+
+def model_missing(c):
+    m = model_path(c)
+    return [f for f in shards(m) if not f.is_file()] if m else []
+
+
+def problems(c):
+    """What stops this model from starting, in words."""
+    out = [f"Model file not found: {f}" for f in model_missing(c)]
+    if not Path(c.get("exe", "")).is_file():
+        out.append(f"Engine not found: {c.get('exe')}. Update PolyStrata to rebuild it.")
+    if c.get("tokenizer") and not Path(c["tokenizer"]).exists():
+        out.append(f"Tokenizer not found: {c['tokenizer']}. Run Update PolyStrata to prepare it again.")
+    return out
+
+
+SCAN_ROOTS = [Path.home(), Path("/mnt"), Path("/media"), Path("/run/media"), Path("/srv")]
+SCAN_SKIP = {"node_modules", ".venv", "venv", "__pycache__", ".git", ".snapshots", "Trash"}
+SCAN_HIDDEN = {".cache", "huggingface", ".lmstudio", "lm-studio"}     # hidden folders downloaders keep models in
+
+
+def scan_gguf():
+    """Every .gguf in the home folder and on mounted drives, by file name (about 7 s for 1.4 million files here)."""
+    index = {}
+    for top in SCAN_ROOTS:
+        for root, dirs, files in os.walk(top):
+            dirs[:] = [d for d in dirs if d not in SCAN_SKIP and (not d.startswith(".") or d in SCAN_HIDDEN)]
+            for f in files:
+                if f.endswith(".gguf"):
+                    index.setdefault(f, []).append(Path(root) / f)
+    return index
+
+
+def pick(name, index, near=()):
+    """The best complete copy of model file `name`: in a folder that holds other models first, then the shallowest."""
+    ok = [p for p in index.get(name, []) if all(f.is_file() for f in shards(p))]
+    return min(ok, key=lambda p: (p.parent not in near, len(p.parts)), default=None)
+
+
+def gguf_meta(path):
+    """A GGUF file's scalar metadata as {key: value}; arrays are skipped. {} if unreadable."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _meta_cache:
+        _meta_cache[key] = _read_meta(path)
+    return _meta_cache[key]
+
+
+_meta_cache = {}
+
+
+def _read_meta(path):
+    size = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    fmt = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+    meta = {}
+    try:
+        with open(path, "rb") as f:
+            def read(t):
+                return struct.unpack(fmt[t], f.read(size[t]))[0]
+
+            def text():
+                return f.read(read(10)).decode(errors="replace")
+
+            if f.read(4) != b"GGUF":
+                return meta
+            f.read(4 + 8)                                   # version, tensor count
+            for _ in range(read(10)):
+                k, t = text(), read(4)
+                if t == 8:
+                    meta[k] = text()
+                elif t == 9:                                # array: skipped (the tokenizer's are long)
+                    at, n = read(4), read(10)
+                    if at == 8:
+                        for _ in range(n):
+                            f.seek(read(10), 1)
+                    else:
+                        f.seek(size[at] * n, 1)
+                else:
+                    meta[k] = read(t)
+    except (OSError, KeyError, struct.error):
+        pass
+    return meta
+
+
+def gguf_value(path, suffix):
+    """A metadata value of a GGUF file whose key ends with `suffix` (e.g. ".context_length"), or None."""
+    return next((v for k, v in gguf_meta(path).items() if k.endswith(suffix)), None)
+
+
+# llama.cpp's general.file_type numbers
+FILE_TYPES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9: "Q5_1", 10: "Q2_K", 11: "Q3_K_S",
+              12: "Q3_K_M", 13: "Q3_K_L", 14: "Q4_K_S", 15: "Q4_K_M", 16: "Q5_K_S", 17: "Q5_K_M", 18: "Q6_K",
+              19: "IQ2_XXS", 20: "IQ2_XS", 21: "Q2_K_S", 22: "IQ3_XS", 23: "IQ3_XXS", 24: "IQ1_S", 25: "IQ4_NL",
+              26: "IQ3_S", 27: "IQ3_M", 28: "IQ2_S", 29: "IQ2_M", 30: "IQ4_XS", 31: "IQ1_M", 32: "BF16",
+              36: "TQ1_0", 37: "TQ2_0"}
+QUANT_IN_NAME = re.compile(r"[-_.]((?:UD-)?(?:I?Q\d\w*?|BF16|F16|F32|MXFP4\w*?))(?:-\d{5}-of-\d{5})?\.gguf$", re.I)
+
+
+def model_info(model):
+    """(label, value) pairs describing a model file, for the info box."""
+    files = shards(model)
+    meta = gguf_meta(files[0])
+    if not meta:
+        return []
+    arch = meta.get("general.architecture", "")
+    a = lambda k: meta.get(f"{arch}.{k}")
+    q = QUANT_IN_NAME.search(files[0].name)
+    quant = q.group(1) if q else FILE_TYPES.get(meta.get("general.file_type"), "")
+    have = [f for f in files if f.exists()]
+    disk = sum(f.stat().st_size for f in have) / 1e9
+    experts = f"{a('expert_count')}, {a('expert_used_count')} used per token" if a("expert_count") else ""
+    temp, top_p, top_k = (meta.get(f"general.sampling.{k}") for k in ("temp", "top_p", "top_k"))
+    sampling = ", ".join(f"{n} {v:.3g}" for n, v in (("temp", temp), ("top-p", top_p), ("top-k", top_k))
+                         if v is not None)
+    rows = [
+        ("Name", meta.get("general.name")),
+        ("Architecture", arch),
+        ("Size", meta.get("general.size_label")),
+        ("Experts", experts),
+        ("Layers", a("block_count")),
+        ("Max context in file", f"{a('context_length'):,} tokens" if a("context_length") else ""),
+        ("Quantization", quant),
+        ("On disk", f"{disk:.1f} GB in {len(have)} file{'s' * (len(have) != 1)}"),
+        ("Suggested sampling", sampling),
+        ("Quantized by", meta.get("general.quantized_by")),
+        ("License", meta.get("general.license")),
+    ]
+    return [(k, str(v)) for k, v in rows if v not in (None, "")]
+
+
+def cpu_count(kind):
+    """Threads on Intel hybrid CPUs' performance ("core") or efficiency ("atom") cores; 0 elsewhere."""
+    try:
+        text = Path(f"/sys/devices/cpu_{kind}/cpus").read_text().strip()
+    except OSError:
+        return 0
+    return sum(int(b or a) - int(a) + 1 for a, _, b in (r.partition("-") for r in text.split(",")) if a)
+
+
+def gpu_memory(index=0):
+    """(used, total) VRAM in MiB of GPU `index`: NVIDIA via nvidia-smi, AMD via the amdgpu driver; None otherwise."""
+    try:
+        out = subprocess.run(["nvidia-smi", "-i", str(index), "--query-gpu=memory.used,memory.total",
+                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3).stdout
+        used, total = (int(x) for x in out.split(","))
+        return used, total
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    cards = sorted(Path("/sys/class/drm").glob("card[0-9]*/device/mem_info_vram_total"))
+    try:
+        d = cards[index].parent
+        return (int((d / "mem_info_vram_used").read_text()) >> 20, int((d / "mem_info_vram_total").read_text()) >> 20)
+    except (IndexError, OSError, ValueError):
+        return None
+
+
+def context(c):
+    """What the settings' defaults depend on: this PC, and the selected model (c may be None)."""
+    ctx = {"cpus": len(os.sched_getaffinity(0)), "p_threads": cpu_count("core"), "e_threads": cpu_count("atom")}
+    if (mem := gpu_memory(int((c or {}).get("gpu") or 0))):
+        ctx["vram_mib"] = mem[1]
+    if c and (m := model_path(c)):
+        files = [f for f in shards(m) if f.is_file()]
+        ctx["model_mib"] = sum(f.stat().st_size for f in files) >> 20
+        ctx["model_ctx"] = gguf_value(m, ".context_length") if files else None
+        # free RAM as the engine sees it at load: what's free now plus what a running engine holds
+        avail = next(int(l.split()[1]) >> 10 for l in open("/proc/meminfo") if l.startswith("MemAvailable"))
+        engine = Path(c.get("exe", "strata-poly")).name[:15]          # pgrep matches the first 15 characters
+        held = sum(int(l.split()[1]) >> 10 for pid in subprocess.run(["pgrep", "-x", engine], capture_output=True,
+                   text=True).stdout.split() for l in open(f"/proc/{pid}/status") if l.startswith("VmRSS"))
+        ctx["ram_free_mib"] = avail + held
+    return ctx
+
+
+def write_config(p, c):
+    shutil.copy2(p, p.with_name(p.name + ".bak"))
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(c, indent=1) + "\n")
+    tmp.replace(p)
+
+
+def repoint(p, c, new):
+    """Point a config at its moved model (a move, not a hand edit: setup's own record changes too)."""
+    old = model_path(c)
+    for key in ("args", "args_written", "user_args"):
+        if isinstance(c.get(key), list):
+            c[key] = [str(new) if str(x) == old else x for x in c[key]]
+    write_config(p, c)
+
+
+def parse_args(args):
+    """(setup-written flags, {flag: value or True}, other flags) of a config's "args"."""
+    a, setup, vals, other, i = [str(x) for x in args], [], {}, [], 0
+    while i < len(a):
+        s = ALL.get(a[i])
+        n = (1 if s.kind in ("flag", "noflag") else 2) if s else (2 if i + 1 < len(a) and not a[i + 1].startswith("--") else 1)
+        chunk = a[i:i + n]
+        if a[i] in SETUP_FLAGS:
+            setup += chunk
+        elif s:
+            vals[a[i]] = True if n == 1 else (chunk[1] if len(chunk) > 1 else "")
+        else:
+            other += chunk
+        i += n
+    return setup, vals, other
+
+
+def stored_value(cfg, key, vals):
+    """A setting's value as the row shows it: None (default), True (a flag), or text."""
+    if key.startswith("--"):
+        return vals.get(key)
+    if key.startswith("sampling:"):
+        v = (cfg.get("sampling") or {}).get(key.split(":", 1)[1])
+    else:
+        v = cfg.get(key.split(":", 1)[1])
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return "on" if v else "off"
+    if isinstance(v, list):
+        return ", ".join(map(str, v))
+    return str(v)
+
+
+def typed(setting, text):
+    """Text from a row, as the config stores it."""
+    if setting.kind == "cbool":
+        return text == "on"
+    if setting.key == "cfg:aliases":
+        return [x.strip() for x in text.split(",") if x.strip()]
+    if setting.kind in ("int", "slider"):
+        return int(text)
+    if setting.kind == "float":
+        return float(text)
+    return text
+
+
+# ---- the server (a systemd user service, so it outlives this window and an OOM kill hits only it)
+
+def service():
+    """(state, config file name, when the state last changed) of the app's service."""
+    r = subprocess.run(["systemctl", "--user", "show", UNIT, "-p", "ActiveState", "-p", "Description",
+                        "-p", "StateChangeTimestamp"], capture_output=True, text=True)
+    props = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+    desc = props.get("Description", "")
+    return (props.get("ActiveState", "inactive"), desc.removeprefix("PolyStrata ") if desc.startswith("PolyStrata ") else None,
+            props.get("StateChangeTimestamp", "").split(" ")[2:3])
+
+
+def outside_server():
+    """(pid, config file name) of a PolyStrata server started outside this app (terminal, setup.sh), if any."""
+    for line in subprocess.run(["pgrep", "-af", "serve/server.py"], capture_output=True, text=True).stdout.splitlines():
+        a = line.split()
+        if "--config" in a[:-1]:
+            return int(a[0]), Path(a[a.index("--config") + 1]).name
+    return None
+
+
+def get_json(port, path, key=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"Authorization": f"Bearer {key}"} if key else {})
+    try:
+        with urllib.request.urlopen(req, timeout=0.5) as r:
+            return json.load(r)
+    except (OSError, ValueError):
+        return None
+
+
+def ready(port):
+    return get_json(port, "/health") is not None
+
+
+def count_updates():
+    """New commits on GitHub not yet installed, or None when GitHub can't be reached."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        if subprocess.run(["git", "-C", str(ROOT), "fetch", "-q"], capture_output=True, timeout=120, env=env).returncode:
+            return None
+        n = subprocess.run(["git", "-C", str(ROOT), "rev-list", "--count", "HEAD..@{u}"],
+                           capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return int(n) if n.isdigit() else None
+
+
+def lan_address():
+    """This PC's address on the local network (no packet is sent), or None."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.connect(("192.0.2.1", 9))
+            return sk.getsockname()[0]
+    except OSError:
+        return None
+
+
+# ---- settings widgets: one compact line per setting, details on hover or click (LM Studio style)
+
+class Row(QFrame):
+    """One setting: name, control, reset; the explanation, default and recommendation fold out below it.
+    Highlighted when it differs from the default."""
+
+    def __init__(self, s, on_change, ctx):
+        super().__init__(objectName="row")
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.s, self.on_change, self.t = s, on_change, {}
+        self.title = QLabel(s.label, objectName="rowtitle")
+        if s.kind in ("flag", "noflag"):
+            self.w = QCheckBox()
+            self.w.toggled.connect(self.changed)
+        elif s.kind in ("choice", "cbool"):
+            self.w = QComboBox()
+            self.w.addItem("Default")
+            self.w.addItems(s.choices or ("on", "off"))
+            self.w.currentIndexChanged.connect(self.changed)
+        elif s.kind == "slider":
+            self.slider = QSlider(Qt.Orientation.Horizontal, pageStep=1)
+            self.spin = QSpinBox(buttonSymbols=QSpinBox.ButtonSymbols.NoButtons, alignment=Qt.AlignmentFlag.AlignCenter)
+            self.spin.setFixedWidth(44)
+            self.slider.valueChanged.connect(self.spin.setValue)
+            self.spin.valueChanged.connect(self.slider.setValue)
+            self.slider.valueChanged.connect(self.changed)
+            self.w = QWidget()
+            h = QHBoxLayout(self.w)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(self.slider, 1)
+            h.addWidget(self.spin)
+        else:
+            self.w = QLineEdit()
+            if s.kind == "int":
+                self.w.setValidator(QIntValidator())
+            elif s.kind == "float":
+                v = QDoubleValidator()
+                v.setNotation(QDoubleValidator.Notation.StandardNotation)
+                self.w.setValidator(v)
+            self.w.textChanged.connect(self.changed)
+        if s.kind not in ("flag", "noflag"):
+            self.w.setFixedWidth(CONTROL_W)
+        self.reset_btn = QToolButton(text="↺", toolTip="Back to the default", objectName="reset")
+        self.reset_btn.clicked.connect(lambda: self.set(None))
+        keep = self.reset_btn.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)              # controls stay lined up whether or not a row has a reset
+        self.reset_btn.setSizePolicy(keep)
+        self.info = QToolButton(text="›", objectName="info", checkable=True, toolTip="Explanation")
+        self.info.toggled.connect(self.fold)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
+        top.addWidget(self.info)
+        top.addWidget(self.title, 1)
+        top.addWidget(self.w, 0, Qt.AlignmentFlag.AlignRight)
+        top.addWidget(self.reset_btn)
+
+        self.details = QWidget()
+        d = QVBoxLayout(self.details)
+        d.setContentsMargins(22, 0, 4, 4)
+        d.setSpacing(3)
+        self.flag_lbl = QLabel(s.key if s.key.startswith("--") else s.key.replace("cfg:", "config: ")
+                               .replace("sampling:", "sampling: "), objectName="flag")
+        self.help_lbl, self.rec_lbl = QLabel(objectName="help", wordWrap=True), QLabel(objectName="rec", wordWrap=True)
+        self.rec_btn = QPushButton("Use recommended", objectName="small")
+        self.rec_btn.clicked.connect(self.use_recommended)
+        rec_line = QHBoxLayout()
+        rec_line.addWidget(self.rec_lbl, 1)
+        rec_line.addWidget(self.rec_btn, 0, Qt.AlignmentFlag.AlignTop)
+        for wdg in (self.flag_lbl, self.help_lbl):
+            d.addWidget(wdg)
+        d.addLayout(rec_line)
+        self.details.hide()
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(4, 3, 4, 3)
+        outer.setSpacing(3)
+        outer.addLayout(top)
+        outer.addWidget(self.details)
+        self.apply(ctx)
+
+    def mousePressEvent(self, e):                       # a click on the name folds the explanation out or in
+        self.info.toggle()
+
+    def fold(self, on):
+        self.info.setText("⌄" if on else "›")
+        self.details.setVisible(on)
+
+    def apply(self, ctx):
+        """Fill in the texts that depend on the PC and the model (schema fields may be functions of ctx)."""
+        s, keep = self.s, self.get() if self.t else None
+        self.t = {k: (v(ctx) if callable(v) else v) for k, v in
+                  (("default", s.default), ("help", s.help), ("rec", s.rec), ("rec_value", s.rec_value), ("lo", s.lo),
+                   ("hi", s.hi))}
+        d = self.t["default"]
+        if s.kind in ("choice", "cbool"):
+            self.w.setItemText(0, f"Default ({d})")
+        elif s.kind == "slider":
+            for w in (self.slider, self.spin):
+                w.blockSignals(True)
+                w.setRange(self.t["lo"], self.t["hi"])
+                w.blockSignals(False)
+        elif s.kind not in ("flag", "noflag"):
+            self.w.setPlaceholderText(str(d))
+        help_text = self.t["help"] + f"<br><b>Default:</b> {d}."
+        self.help_lbl.setText(help_text)
+        self.rec_lbl.setText(f"Recommended: {self.t['rec']}" if self.t["rec"] else "")
+        self.rec_lbl.setVisible(bool(self.t["rec"]))
+        tip = f"<p><b>{s.label}</b></p><p>{help_text}</p>" + (f"<p>Recommended: {self.t['rec']}</p>" if self.t["rec"] else "")
+        self.title.setToolTip(tip)
+        self.w.setToolTip(tip)
+        self.set(keep)
+        self.changed()
+
+    def get(self):
+        """None = default (not stored), True = flag present, else the text."""
+        k = self.s.kind
+        if k == "flag":
+            return True if self.w.isChecked() else None
+        if k == "noflag":
+            return None if self.w.isChecked() else True
+        if k in ("choice", "cbool"):
+            return self.w.currentText() if self.w.currentIndex() > 0 else None
+        if k == "slider":
+            v = self.slider.value()
+            return None if v == int(self.t["default"]) else str(v)
+        return self.w.text().strip() or None
+
+    def set(self, v):
+        k = self.s.kind
+        if k == "flag":
+            self.w.setChecked(v is True)
+        elif k == "noflag":
+            self.w.setChecked(v is not True)
+        elif k in ("choice", "cbool"):
+            if v is not None and self.w.findText(str(v)) < 0:
+                self.w.addItem(str(v))                      # a value this list doesn't name: kept, not dropped on save
+            self.w.setCurrentIndex(self.w.findText(str(v)) if v is not None else 0)
+        elif k == "slider":
+            if v is not None and int(v) > self.slider.maximum():
+                self.slider.setMaximum(int(v))              # a config from a bigger PC: kept as it is
+                self.spin.setMaximum(int(v))
+            self.slider.setValue(int(self.t["default"]) if v is None else max(int(v), self.t["lo"]))
+        else:
+            self.w.setText("" if v is None else str(v))
+
+    def recommended(self):
+        rv = self.t["rec_value"]
+        if not rv:
+            return None
+        return None if rv == "default" else (True if self.s.kind == "flag" else rv)
+
+    def use_recommended(self):
+        self.set(self.recommended())
+
+    def is_changed(self):
+        return self.get() is not None
+
+    def changed(self):
+        on = self.is_changed()
+        for w in (self, self.title):
+            w.setProperty("changed", on)
+            w.style().unpolish(w)
+            w.style().polish(w)
+        self.reset_btn.setVisible(on)
+        self.rec_btn.setVisible(bool(self.t["rec_value"]) and self.get() != self.recommended())
+        self.on_change()
+
+    def matches(self, text):
+        t = text.lower()
+        return not t or any(t in str(x).lower() for x in (self.s.label, self.s.key, self.t["help"], self.t["rec"]))
+
+
+class Section(QWidget):
+    def __init__(self, title, settings, on_change, ctx):
+        super().__init__()
+        self.title = title
+        self.head = QToolButton(objectName="section", checkable=True, checked=True)
+        self.head.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.head.toggled.connect(lambda _: self.filter(*self.last))
+        self.badge = QLabel(objectName="badge")
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 6, 0, 0)
+        head.addWidget(self.head)
+        head.addWidget(self.badge)
+        head.addStretch()
+        self.rows = [Row(s, on_change, ctx) for s in settings]
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(1)
+        lay.addLayout(head)
+        for r in self.rows:
+            lay.addWidget(r)
+        self.last = ("", False, False)
+
+    def filter(self, text, advanced, only_changed):
+        self.last = (text, advanced, only_changed)
+        n = sum(r.is_changed() for r in self.rows)
+        open_ = self.head.isChecked()
+        self.head.setArrowType(Qt.ArrowType.DownArrow if open_ else Qt.ArrowType.RightArrow)
+        self.head.setText(self.title.upper())
+        self.badge.setText(f"{n} changed")
+        self.badge.setVisible(bool(n))
+        shown = 0
+        for r in self.rows:
+            vis = r.matches(text) and (advanced or not r.s.advanced or r.is_changed() or bool(text)) \
+                and (not only_changed or r.is_changed())
+            r.setVisible(open_ and vis)
+            shown += vis
+        self.setVisible(shown > 0)
+
+
+def bar_row(name):
+    """A labelled usage bar: (layout, bar, value label)."""
+    bar = QProgressBar(textVisible=False, maximum=1000)
+    bar.setFixedHeight(6)
+    value = QLabel(objectName="muted")
+    lay = QGridLayout()
+    lay.setVerticalSpacing(2)
+    lay.addWidget(QLabel(name, objectName="muted"), 0, 0)
+    lay.addWidget(value, 0, 1, Qt.AlignmentFlag.AlignRight)
+    lay.addWidget(bar, 1, 0, 1, 2)
+    return lay, bar, value
+
+
+def card(name, *layouts_or_widgets):
+    f = QFrame(objectName=name)
+    lay = QVBoxLayout(f)
+    lay.setContentsMargins(12, 12, 12, 12)
+    lay.setSpacing(8)
+    for x in layouts_or_widgets:
+        (lay.addLayout if isinstance(x, QLayout) else lay.addWidget)(x)
+    return f, lay
+
+
+class Manager(QWidget):
+    def __init__(self):
+        super().__init__(objectName="root")
+        self.setWindowTitle("PolyStrata")
+        self.resize(1440, 900)
+        self.cfgs, self.proc, self.loaded, self.loading, self.cur = [], None, None, False, -1
+        self.srv, self.started_at = {}, None
+        self.scan_out, self.scanning, self.scanned_for, self.mounts = None, False, None, ""
+        self.updates_out, self.checking = [], False         # updates_out: the background check's result, when done
+        mono = QFont("monospace")
+        mono.setStyleHint(QFont.StyleHint.Monospace)
+
+        # left sidebar: models, run controls, PolyStrata maintenance
+        self.models = QListWidget(wordWrap=True)
+        self.models.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.models.currentRowChanged.connect(self.select_model)
+        self.start_btn = QPushButton("Start", objectName="primary")
+        self.stop_btn, self.chat_btn = QPushButton("Stop"), QPushButton("Open chat")
+        self.start_btn.clicked.connect(self.start)
+        self.stop_btn.clicked.connect(self.stop)
+        self.chat_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{self.srv.get('port')}/")))
+        run = QHBoxLayout()
+        run.addWidget(self.start_btn, 1)
+        run.addWidget(self.stop_btn)
+        self.maint = []
+        for text, fn in (("Check for updates", self.check_updates), ("Update PolyStrata", self.update),
+                         ("Undo engine update", self.rollback), ("Download models…", self.show_discover),
+                         ("Remove model from list", self.remove_model)):
+            b = QPushButton(text, objectName="flat")
+            b.clicked.connect(fn)
+            self.maint.append(b)
+        self.remove_btn, self.update_btn = self.maint[-1], self.maint[1]
+        side, side_lay = card("sidebar", QLabel("MODELS", objectName="caption"), self.models, run, self.chat_btn)
+        side_lay.addSpacing(10)
+        side_lay.addWidget(QLabel("POLYSTRATA", objectName="caption"))
+        for b in (self.maint[3], self.update_btn, self.maint[0], self.maint[2], self.remove_btn):
+            side_lay.addWidget(b)
+        side.setFixedWidth(270)
+
+        # centre: status, memory, problems, logs
+        self.status = QLabel(wordWrap=True, objectName="status")
+        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        ram_lay, self.ram_bar, self.ram_val = bar_row("RAM")
+        vram_lay, self.vram_bar, self.vram_val = bar_row("VRAM")
+        meters = QHBoxLayout()
+        meters.setSpacing(16)
+        meters.addLayout(ram_lay, 1)
+        meters.addLayout(vram_lay, 1)
+        self.mem = QLabel()                                 # plain-text copy of the meters (tests, screen readers)
+        self.mem.hide()
+        self.notice = QLabel(wordWrap=True, objectName="rec")
+        self.notice.hide()
+        self.problem = QFrame(objectName="problem")
+        self.problem_text = QLabel(wordWrap=True)
+        self.problem_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.rescan_btn, self.locate_btn = QPushButton("Search again"), QPushButton("Find model file…")
+        self.rescan_btn.clicked.connect(self.start_scan)
+        self.locate_btn.clicked.connect(self.locate)
+        pb = QHBoxLayout()
+        pb.addWidget(self.rescan_btn)
+        pb.addWidget(self.locate_btn)
+        pb.addStretch()
+        pl = QVBoxLayout(self.problem)
+        pl.addWidget(self.problem_text)
+        pl.addLayout(pb)
+        self.server_log, self.setup_log = QPlainTextEdit(readOnly=True), QPlainTextEdit(readOnly=True)
+        for w in (self.server_log, self.setup_log):
+            w.setFont(mono)
+        self.tabs = QTabWidget(documentMode=True)
+        self.tabs.addTab(self.server_log, "Server log")
+        self.tabs.addTab(self.setup_log, "Setup / update output")
+        self.meta_grid = QGridLayout()
+        self.meta_grid.setHorizontalSpacing(16)
+        self.meta_grid.setVerticalSpacing(4)
+        self.meta_grid.setColumnStretch(1, 1)
+        info_w = QWidget()
+        info_lay = QVBoxLayout(info_w)
+        info_lay.setContentsMargins(0, 4, 0, 0)
+        info_lay.addWidget(QLabel("MODEL", objectName="caption"))
+        info_lay.addLayout(self.meta_grid)
+        info_lay.addStretch()
+        info_scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
+        info_scroll.setWidget(info_w)
+        self.vsplit = QSplitter(Qt.Orientation.Vertical, childrenCollapsible=False, objectName="logsplit")
+        self.vsplit.setHandleWidth(8)
+        self.vsplit.addWidget(info_scroll)
+        self.vsplit.addWidget(self.tabs)
+        self.vsplit.setStretchFactor(0, 1)                  # window growth goes to the info, not the log
+        self.vsplit.setSizes([600, 190])
+        self.tabs.setMinimumHeight(90)
+        centre, centre_lay = card("center", self.status, meters, self.mem, self.notice, self.problem, self.vsplit)
+        centre_lay.setStretchFactor(self.vsplit, 1)
+
+        # right panel: settings
+        self.model_file = QLabel(objectName="muted")
+        self.model_file.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.search = QLineEdit(placeholderText="Search settings…  (Ctrl+F)", clearButtonEnabled=True)
+        self.advanced = QCheckBox("Advanced")
+        self.only_changed = QCheckBox("Changed")
+        self.describe = QCheckBox("Descriptions")
+        for w in (self.search, self.advanced, self.only_changed):
+            (w.textChanged if w is self.search else w.toggled).connect(self.refilter)
+        self.describe.toggled.connect(lambda on: [r.info.setChecked(on) for r in self.rows.values()])
+        toggles = QHBoxLayout()
+        for w in (self.advanced, self.only_changed, self.describe):
+            toggles.addWidget(w)
+        toggles.addStretch()
+        self.summary = QLabel(objectName="muted")
+        self.sections = [Section(t, ss, self.on_change, context(None)) for t, ss in SECTIONS]
+        self.rows = {r.s.key: r for sec in self.sections for r in sec.rows}
+        body = QVBoxLayout()
+        body.setContentsMargins(0, 0, 6, 0)
+        body.setSpacing(2)
+        self.no_match = QLabel("No setting matches. Clear the search, or tick Advanced / untick Changed.",
+                               wordWrap=True, objectName="muted")
+        self.no_match.hide()
+        body.addWidget(self.no_match)
+        for sec in self.sections:
+            body.addWidget(sec)
+        body.addSpacing(8)
+        body.addWidget(QLabel("OTHER ENGINE FLAGS", objectName="caption"))
+        self.other = QLineEdit(placeholderText="Flags this list doesn't cover, e.g. --some-flag 4")
+        self.other.textChanged.connect(self.on_change)
+        body.addWidget(self.other)
+        body.addWidget(QLabel(NOT_SHOWN, wordWrap=True, objectName="help"))
+        body.addStretch()
+        self.settings_w = QWidget(objectName="settings")
+        self.settings_w.setLayout(body)
+        self.scroll = QScrollArea(widgetResizable=True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setWidget(self.settings_w)
+        self.empty = QLabel("No models installed yet. <b>Download models…</b> on the left picks one for this PC.",
+                            wordWrap=True)
+        self.save_btn, self.revert_btn = QPushButton("Save", objectName="primary"), QPushButton("Revert")
+        self.save_btn.clicked.connect(self.save)
+        self.revert_btn.clicked.connect(lambda: self.select_model(self.models.currentRow(), force=True))
+        foot = QHBoxLayout()
+        foot.addWidget(self.summary, 1)
+        foot.addWidget(self.revert_btn)
+        foot.addWidget(self.save_btn)
+        panel, panel_lay = card("panel", QLabel("SETTINGS", objectName="caption"), self.model_file, self.search, toggles,
+                                self.empty, self.scroll, foot)
+        panel_lay.setStretchFactor(self.scroll, 1)
+
+        self.split = split = QSplitter(childrenCollapsible=False)
+        split.addWidget(centre)
+        split.addWidget(panel)
+        split.setSizes([480, 690])
+        self.discover = Discover(self)
+        self.discover.back.connect(lambda: self.pages.setCurrentIndex(0))
+        self.discover.added.connect(self.model_added)
+        self.discover.run.finished.connect(lambda *_: self.update_buttons())
+        disc, _ = card("center", self.discover)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(split)
+        self.pages.addWidget(disc)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(10)
+        root.addWidget(side)
+        root.addWidget(self.pages, 1)
+
+        QShortcut(QKeySequence.StandardKey.Save, self, activated=lambda: self.dirty() and self.save())
+        QShortcut(QKeySequence.StandardKey.Find, self, activated=self.search.setFocus)
+        st = QSettings("polystrata", "manager")
+        if (geo := st.value("geometry")):
+            self.restoreGeometry(geo)
+        for name in ("split", "vsplit"):
+            if (state := st.value(name)):
+                getattr(self, name).restoreState(state)
+        self.refresh_models()
+        self.timer = QTimer(self, interval=2000, timeout=self.poll)
+        self.timer.start()
+        self.update_timer = QTimer(self, interval=3600 * 1000, timeout=self.check_updates_quietly)
+        self.update_timer.start()
+        self.check_updates_quietly()
+        self.poll()
+
+    def show_memory(self, gpu):
+        ram_total, avail = (next(int(l.split()[1]) >> 10 for l in open("/proc/meminfo") if l.startswith(k))
+                            for k in ("MemTotal", "MemAvailable"))
+        used = ram_total - avail
+        self.ram_bar.setValue(1000 * used // ram_total)
+        self.ram_val.setText(f"{used / 1024:.1f} / {ram_total / 1024:.0f} GB")
+        line = f"RAM free {avail / 1024:.1f} GB"
+        mem = gpu_memory(gpu)
+        self.vram_bar.setValue(1000 * mem[0] // mem[1] if mem else 0)
+        self.vram_val.setText(f"{mem[0] / 1024:.1f} / {mem[1] / 1024:.0f} GB" if mem else "not available")
+        if mem:
+            line += f"   ·   VRAM {mem[0] / 1024:.1f} / {mem[1] / 1024:.1f} GB"
+        self.mem.setText(line)
+
+
+    # ---- models and settings
+    def refresh_models(self):
+        keep = self.selected()[0]
+        self.cfgs = configs()
+        self.notice.hide()
+        self.models.blockSignals(True)
+        self.models.clear()
+        for p, c in self.cfgs:
+            self.models.addItem(label_of(p, c))
+        self.models.blockSignals(False)
+        names = [p for p, _ in self.cfgs]
+        self.cur = -1
+        self.loaded = None
+        if self.cfgs:
+            self.models.setCurrentRow(names.index(keep) if keep in names else 0)  # emits select_model
+        self.empty.setVisible(not self.cfgs)
+        self.scroll.setVisible(bool(self.cfgs))
+        self.decorate()
+        self.on_change()
+
+    def selected(self):
+        i = self.models.currentRow()
+        return self.cfgs[i] if 0 <= i < len(self.cfgs) else (None, None)
+
+    def by_name(self, name):
+        return next(((p, c) for p, c in self.cfgs if p.name == name), (None, None))
+
+    def current_state(self):
+        return {k: r.get() for k, r in self.rows.items()}, self.other.text().strip()
+
+    def dirty(self):
+        return self.loaded is not None and self.current_state() != self.loaded
+
+    def select_model(self, row, force=False):
+        if not force and row != self.cur and self.dirty() and QMessageBox.question(
+                self, "PolyStrata", "You have unsaved changes. Discard them?") != QMessageBox.StandardButton.Yes:
+            self.models.blockSignals(True)                  # stay on the model whose settings are on screen
+            self.models.setCurrentRow(self.cur)
+            self.models.blockSignals(False)
+            return
+        p, c = self.selected()
+        if not c:
+            return
+        self.cur = row
+        self.loading = True
+        ctx = context(c)
+        for r in self.rows.values():
+            r.apply(ctx)
+        setup, vals, other = parse_args(effective_args(c))
+        for key, r in self.rows.items():
+            r.set(stored_value(c, key, vals))
+        self.other.setText(shlex.join(other))
+        self.show_files(p, c)
+        self.loading = False
+        self.loaded = self.current_state()
+        self.show_problems()
+        self.update_buttons()
+        self.on_change()
+
+    def show_problems(self):
+        p, c = self.selected()
+        probs = problems(c) if c else []
+        self.problem.setVisible(bool(probs))
+        if not probs:
+            return
+        text = "<b>This model can't start: files are missing.</b><br>" + "<br>".join(probs)
+        lost = bool(model_missing(c))
+        if lost:
+            text += ("<br><br>Searching this PC for the model files…" if self.scanning else
+                     "<br><br>Not found in your home folder or on mounted drives. If it's on a drive that isn't "
+                     "connected, connect it; the app looks again on its own.")
+        self.problem_text.setText(text)
+        self.rescan_btn.setVisible(lost and not self.scanning)
+        self.locate_btn.setVisible(lost)
+
+    # ---- finding moved models: a background scan whenever a model's files go missing
+    def check_missing(self):
+        lost = frozenset(p for p, c in self.cfgs if model_missing(c))
+        mounts, self.mounts = self.mounts, Path("/proc/mounts").read_text()
+        if lost and (lost != self.scanned_for or mounts != self.mounts):  # a drive plugged in counts too
+            self.start_scan()
+        elif not lost:
+            self.scanned_for = None
+
+    def start_scan(self):
+        if self.scanning:
+            return
+        self.scanning, self.scanned_for = True, frozenset(p for p, c in self.cfgs if model_missing(c))
+
+        def work():
+            self.scan_out = scan_gguf()             # picked up by poll() on the GUI thread
+        threading.Thread(target=work, daemon=True).start()
+        self.show_problems()
+
+    def scan_done(self):
+        index, self.scan_out, self.scanning = self.scan_out, None, False
+        moved = []
+        for p, c in self.cfgs:
+            if model_missing(c) and (new := pick(Path(model_path(c)).name, index, self.model_folders())):
+                repoint(p, c, new)                  # in place: unsaved edits on screen stay
+                moved.append(f"{label_of(p, c)} → {new.parent}")
+        self.scanned_for = frozenset(p for p, c in self.cfgs if model_missing(c))
+        if moved:
+            self.notice.setText("Found moved model files and updated the settings:<br>" + "<br>".join(moved))
+            self.notice.show()
+        self.after_repoint()
+
+    def model_folders(self):
+        return {Path(model_path(c)).parent for _, c in self.cfgs if model_path(c) and not model_missing(c)}
+
+    def file_dialog_dir(self):
+        folders = sorted(self.model_folders())
+        return str(folders[0] if folders else Path.home())
+
+    def show_files(self, p, c):
+        m = model_path(c)
+        self.model_file.setText(Path(m).name if m else "?")
+        self.model_file.setToolTip(f"Model file: {m or '?'}\nSettings file: {p}")
+        while self.meta_grid.count():
+            self.meta_grid.takeAt(0).widget().deleteLater()
+        rows = model_info(m) if m else []
+        for i, (k, v) in enumerate(rows or [("", "The model file can't be read.")]):
+            key, val = QLabel(k, objectName="muted"), QLabel(v, wordWrap=True)
+            val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.meta_grid.addWidget(key, i, 0, Qt.AlignmentFlag.AlignTop)
+            self.meta_grid.addWidget(val, i, 1)
+
+    def after_repoint(self):
+        p, c = self.selected()
+        if c:
+            self.show_files(p, c)
+        self.show_problems()
+        self.decorate()
+        self.update_buttons()
+
+    def locate(self):
+        p, c = self.selected()
+        name = Path(model_path(c)).name
+        path, _ = QFileDialog.getOpenFileName(self, f"Where is {name}?", self.file_dialog_dir(), "GGUF (*.gguf)")
+        if not path:
+            return
+        absent = [f.name for f in shards(path) if not f.is_file()]
+        if absent:
+            QMessageBox.warning(self, "PolyStrata", "That folder doesn't have every file of the model:\n" + "\n".join(absent))
+            return
+        if Path(path).name != name and QMessageBox.question(
+                self, "PolyStrata", f"The file is named differently:\n{Path(path).name}\ninstead of\n{name}\n\nUse it anyway?") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        repoint(p, c, Path(path))
+        self.after_repoint()
+
+    def refilter(self):
+        for sec in self.sections:
+            sec.filter(self.search.text(), self.advanced.isChecked(), self.only_changed.isChecked())
+        self.no_match.setVisible(bool(self.cfgs) and not any(sec.isVisibleTo(self.settings_w) for sec in self.sections))
+
+    def on_change(self):
+        if self.loading or not hasattr(self, "sections"):
+            return
+        if not self.selected()[1]:
+            self.summary.setText("")
+            self.save_btn.setEnabled(False)
+            self.revert_btn.setEnabled(False)
+            return
+        n = sum(r.is_changed() for r in self.rows.values())
+        self.summary.setText(f"<b>{n}</b> setting{'s' if n != 1 else ''} differ from PolyStrata's defaults "
+                             "(highlighted)." + ("  <b>Unsaved changes.</b>" if self.dirty() else ""))
+        self.save_btn.setEnabled(self.dirty())
+        self.revert_btn.setEnabled(self.dirty())
+        self.refilter()
+
+    def save(self):
+        p, c = self.selected()
+        if not c:
+            return
+        if self.rows["cfg:host"].get() == "0.0.0.0" and not self.rows["cfg:api_key"].get() and QMessageBox.question(
+                self, "PolyStrata", "Listen on 0.0.0.0 without an API key: anyone on your network can use the model. "
+                "Save anyway?") != QMessageBox.StandardButton.Yes:
+            return
+        c = json.loads(json.dumps(c))                 # edit a copy: a refused save leaves the loaded config as it was
+        try:
+            other = shlex.split(self.other.text())
+            setup, _, _ = parse_args(effective_args(c))
+            args, sampling = list(setup), dict(c.get("sampling") or {})
+            for key, r in self.rows.items():
+                v = r.get()
+                if key.startswith("--"):
+                    if v is True:
+                        args.append(key)
+                    elif v is not None:
+                        args += [key, v]
+                    continue
+                name = key.split(":", 1)[1]
+                target = sampling if key.startswith("sampling:") else c
+                if v is None:
+                    target.pop(name, None)
+                else:
+                    target[name] = typed(r.s, v)
+        except ValueError as e:
+            QMessageBox.warning(self, "PolyStrata", f"Not saved: {e}")
+            return
+        c["args"] = args + other
+        # PolyStrata applies "user_args" over "args" at every start, and setup moves hand edits there: keep it equal to
+        # what differs from setup's last write, so it never overrides what was saved here
+        written = c.get("args_written")
+        if isinstance(written, list):
+            was = {g[0]: g for g in groups(written)}
+            user = [t for g in groups(c["args"]) if was.get(g[0]) != g for t in g]
+        else:
+            user = []
+        if user:
+            c["user_args"] = user
+        else:
+            c.pop("user_args", None)
+        if sampling:
+            c["sampling"] = sampling
+        else:
+            c.pop("sampling", None)
+        write_config(p, c)
+        self.cfgs[self.models.currentRow()] = (p, c)
+        self.loaded = self.current_state()
+        self.on_change()
+        if self.srv.get("loaded") == p and QMessageBox.question(
+                self, "PolyStrata", "Saved. This model is running: restart it now to use the new settings?") \
+                == QMessageBox.StandardButton.Yes:
+            self.start()
+
+    # ---- server
+    def start(self):
+        p, c = self.selected()
+        if not c or problems(c):
+            return
+        if self.dirty():
+            b = QMessageBox.question(self, "PolyStrata", "Save your changes before starting?",
+                                     QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
+                                     | QMessageBox.StandardButton.Cancel)
+            if b == QMessageBox.StandardButton.Cancel:
+                return
+            if b == QMessageBox.StandardButton.Save:
+                self.save()
+                p, c = self.selected()
+        if self.srv.get("source") == "outside":
+            if QMessageBox.question(self, "PolyStrata", f"{self.srv['label']} was started outside this app. "
+                                    f"Stop it and start {label_of(p, c)}?") != QMessageBox.StandardButton.Yes:
+                return
+            self.stop_outside(self.srv["pid"])
+        else:
+            self.stop_service()
+        port = c.get("port", 8080)
+        if ready(port):
+            QMessageBox.warning(self, "PolyStrata", f"Another program is answering on port {port}. "
+                                "Stop it, or change this model's port under Server.")
+            return
+        server = [str(TERM / ".venv" / "bin" / "python"), str(TERM / "serve" / "server.py"),
+                  "--engine", "strata", "--config", str(p), "--port", str(port)]
+        if shutil.which("systemd-run"):
+            # a user service: outlives this window, and a low-memory kill hits only it. No --collect: a failed start
+            # stays visible as "failed" until the next start or stop
+            r = subprocess.run(["systemd-run", "--user", "--unit", UNIT, "--description", f"PolyStrata {p.name}",
+                                "-p", f"WorkingDirectory={TERM}", *server], capture_output=True, text=True)
+            if r.returncode:
+                QMessageBox.warning(self, "PolyStrata", f"Could not start:\n{r.stderr}")
+        else:                                           # no systemd: a detached process, seen like a terminal start
+            subprocess.Popen(server, cwd=TERM, start_new_session=True, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        self.started_at = time.monotonic()
+        self.server_log.clear()
+        self.poll()
+
+    def stop(self, *_):
+        if self.srv.get("source") == "outside":
+            if QMessageBox.question(self, "PolyStrata", f"{self.srv['label']} was started outside this app. Stop it?") \
+                    != QMessageBox.StandardButton.Yes:
+                return
+            self.stop_outside(self.srv["pid"])
+        else:
+            self.stop_service()
+        self.poll()
+
+    def stop_service(self):
+        subprocess.run(["systemctl", "--user", "stop", UNIT], capture_output=True)
+        subprocess.run(["systemctl", "--user", "reset-failed", UNIT], capture_output=True)
+
+    def stop_outside(self, pid):
+        """SIGTERM takes the server's Ctrl+C path (it ends its engine too); wait for it to be gone."""
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        self.status.setText("<b>Stopping…</b>")
+        end = time.monotonic() + 30
+        while Path(f"/proc/{pid}").exists() and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.1)
+
+    def poll(self):
+        state, name, when = service()
+        source, pid = ("app" if state in ("active", "activating") else None), None
+        if not source and state != "failed" and (o := outside_server()):
+            (pid, name), source = o, "outside"
+        started_p, started_c = self.by_name(name)
+        port = started_c.get("port", 8080) if started_c else None
+        key = started_c.get("api_key") if started_c else None
+        health = get_json(port, "/health", key) if source and port else None
+        loaded_p, loaded_c = started_p, started_c
+        if health:                                      # the server can switch models itself: ask it which one
+            loaded_p, loaded_c = next(((q, d) for q, d in self.cfgs if d.get("model_name") == health.get("model")),
+                                      (started_p, started_c))
+        label = label_of(loaded_p, loaded_c) if loaded_c else (health or {}).get("model") or name or "?"
+        self.srv = {"source": source, "pid": pid, "port": port, "health": health, "loaded": loaded_p if source else None,
+                    "label": label, "state": state}
+
+        if state == "failed":
+            at = f" at {when[0]}" if when else ""
+            self.status.setText(f"<b>No model running.</b> The last start{at} failed or crashed: {label}. "
+                                "The server log shows why.")
+            out = subprocess.run(["journalctl", "--user", "-u", UNIT, "-n", "40", "--no-pager", "-o", "cat"],
+                                 capture_output=True, text=True).stdout
+            if out != self.server_log.toPlainText():
+                self.server_log.setPlainText(out)
+                self.server_log.verticalScrollBar().setValue(self.server_log.verticalScrollBar().maximum())
+        elif not source:
+            self.status.setText("<b>No model running</b>")
+        else:
+            where = "  ·  started outside this app" if source == "outside" else ""
+            if started_c and started_c.get("host") in ("0.0.0.0", "::") and (ip := lan_address()):
+                where += f"<br>Network: http://{ip}:{port}/v1"
+            if not health:
+                secs = f" {time.monotonic() - self.started_at:.0f} s" if self.started_at and source == "app" else ""
+                line = f"<b>Loading:</b> {label}…{secs}"
+            elif not health.get("loaded"):
+                line = f"<b>Loaded:</b> {label}<br>The engine is unloaded; it loads again on the next request."
+            else:
+                st = get_json(port, "/status", key) or {}
+                if st.get("busy"):
+                    tps = f", {st['tokens_per_s']} tok/s" if st.get("tokens_per_s") else ""
+                    doing = f"answering ({st.get('elapsed_s', 0):.0f} s{tps})"
+                    if st.get("queued"):
+                        doing += f", {st['queued']} waiting"
+                else:
+                    doing = "idle"
+                line = f"<b>Ready:</b> {label}  ·  {doing}"
+            self.status.setText(f"{line}<br>API: http://127.0.0.1:{port}/v1{where}")
+            if health:
+                self.started_at = None
+        if source and loaded_c:
+            self.show_log(loaded_c.get("log"))
+        self.show_memory(int((loaded_c or self.selected()[1] or {}).get("gpu") or 0))
+        if self.scan_out is not None:
+            self.scan_done()
+        if self.updates_out:
+            self.show_updates(self.updates_out.pop())
+        self.check_missing()
+        self.decorate()
+        self.update_buttons()
+
+    def decorate(self):
+        """Mark the loaded model and models that can't start in the list."""
+        for i, (p, c) in enumerate(self.cfgs):
+            it = self.models.item(i)
+            text, color, tip = label_of(p, c), None, label_of(p, c)
+            if p == self.srv.get("loaded"):
+                h = self.srv.get("health")
+                text = f"● {text}\n    {('loaded' if h.get('loaded') else 'unloaded until the next request') if h else 'loading…'}"
+                color = QColor("#6ee7a8")
+            elif problems(c):
+                text = f"⚠ {text}\n    files missing"
+                color, tip = QColor("#f87171"), "\n".join(problems(c))
+            if it.text() != text:
+                it.setText(text)
+                f = it.font()
+                f.setBold(p == self.srv.get("loaded"))
+                it.setFont(f)
+                it.setForeground(color if color else self.models.palette().text())
+                it.setToolTip(tip)
+
+    def update_buttons(self):
+        p, c = self.selected()
+        busy = self.proc is not None or self.discover.run.running()
+        src, loaded = self.srv.get("source"), self.srv.get("loaded")
+        self.start_btn.setText("Start" if not src else "Restart" if p == loaded else "Switch to this model")
+        self.start_btn.setEnabled(bool(c) and not problems(c) and not busy)
+        self.start_btn.setToolTip("Files are missing (see the red box)" if c and problems(c) else "")
+        self.stop_btn.setEnabled(bool(src) and not busy)
+        self.chat_btn.setEnabled(bool(self.srv.get("health")))
+        for b in self.maint:
+            b.setEnabled(not busy)
+        self.remove_btn.setEnabled(bool(c) and not busy)
+
+    def show_log(self, path):
+        try:
+            with open(path, "rb") as f:
+                f.seek(max(0, os.path.getsize(path) - 12000))
+                text = f.read().decode(errors="replace")
+        except (OSError, TypeError):
+            return
+        if text != self.server_log.toPlainText():
+            self.server_log.setPlainText(text)
+            self.server_log.verticalScrollBar().setValue(self.server_log.verticalScrollBar().maximum())
+
+    # ---- maintenance (setup.sh and git, output streamed to the setup tab)
+    def run(self, program, args, title, refresh=True):
+        if self.proc:
+            return
+        self.setup_log.setPlainText(f"$ {program} {' '.join(args)}\n")
+        self.tabs.setCurrentWidget(self.setup_log)
+        self.proc = QProcess(self)
+        self.proc.setWorkingDirectory(str(ROOT))
+        self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self.append_output)
+        self.proc.finished.connect(lambda code, _s: self.done(title, code, refresh))
+        self.proc.start(program, args)
+        self.proc.closeWriteChannel()                   # a question setup might ask gets end-of-input, never hangs
+        self.update_buttons()
+
+    def append_output(self):
+        self.setup_log.moveCursor(QTextCursor.MoveOperation.End)
+        self.setup_log.insertPlainText(bytes(self.proc.readAllStandardOutput()).decode(errors="replace").replace("\r", "\n"))
+        self.setup_log.moveCursor(QTextCursor.MoveOperation.End)
+
+    def done(self, title, code, refresh):
+        self.setup_log.appendPlainText(f"\n{title}: {'done' if code == 0 else f'failed (exit {code})'}")
+        self.proc = None
+        self.check_updates_quietly()
+        if refresh:
+            self.refresh_models()
+        self.update_buttons()
+
+    def before_setup(self, question=None):
+        """Asks (always when there's a question) and stops the running model: setup may replace its engine files."""
+        warn = []
+        if self.srv.get("source"):
+            warn.append(f"This stops {self.srv['label']} first.")
+        if self.dirty():
+            warn.append("Your unsaved settings are discarded.")
+        if (question or warn) and QMessageBox.question(self, "PolyStrata", " ".join([question or "Continue?", *warn])) \
+                != QMessageBox.StandardButton.Yes:
+            return False
+        if self.srv.get("source") == "outside":
+            self.stop_outside(self.srv["pid"])
+        elif self.srv.get("source"):
+            self.stop_service()
+        self.loaded = None                              # the refresh afterwards reloads from disk
+        return True
+
+    def setup(self, args, title):
+        if self.before_setup():
+            self.run(str(ROOT / "setup.sh"), args, title)
+
+    # ---- Download models page
+    def root(self):
+        return ROOT
+
+    def installed_files(self):
+        return {Path(m).name for _, c in self.cfgs if (m := model_path(c))}
+
+    def show_discover(self):
+        self.pages.setCurrentIndex(1)
+        self.discover.load()
+
+    def model_added(self, config):
+        self.refresh_models()
+        names = [p for p, _ in self.cfgs]
+        if config and Path(config) in names:
+            self.models.setCurrentRow(names.index(Path(config)))
+        self.notice.setText("Installed. Press Start to load it.")
+        self.notice.show()
+
+    def check_updates_quietly(self):
+        """git fetch in the background (now and every hour): the update button shows how many changes are waiting."""
+        if self.checking or self.proc:
+            return
+        self.checking = True
+
+        def work():
+            self.updates_out.append(count_updates())
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_updates(self, n):
+        self.checking = False
+        when = time.strftime("%H:%M")
+        if n is None:
+            self.update_btn.setText("Update PolyStrata")
+            self.update_btn.setToolTip(f"Couldn't reach GitHub at {when}; tries again in an hour.")
+        else:
+            self.update_btn.setText(f"Update PolyStrata ({n})" if n else "Update PolyStrata")
+            self.update_btn.setToolTip(f"{n} new change{'s' if n != 1 else ''} on GitHub (checked {when}). "
+                                       "Check for updates lists them." if n else f"Up to date (checked {when}).")
+        f = self.update_btn.font()
+        f.setBold(bool(n))
+        self.update_btn.setFont(f)
+
+    def check_updates(self):
+        self.run("sh", ["-c", "git fetch -q && n=$(git rev-list --count HEAD..@{u}) && echo \"$n new change(s) on GitHub:\" "
+                              "&& git log --oneline --no-decorate HEAD..@{u}"], "Check for updates", refresh=False)
+
+    def update(self):
+        self.setup(["--update"], "Update")
+
+    def rollback(self):
+        self.setup(["--rollback-engine", "--no-start"], "Undo engine update")
+
+    def add_model(self):
+        path, _ = QFileDialog.getOpenFileName(self, "First file of the model (…-00001-of-0000N.gguf or a single .gguf)",
+                                              self.file_dialog_dir(), "GGUF (*.gguf)")
+        if not path:
+            return
+        absent = [f.name for f in shards(path) if not f.is_file()]
+        if absent:
+            QMessageBox.warning(self, "PolyStrata", "That folder doesn't have every file of the model:\n" + "\n".join(absent))
+            return
+        self.setup(["--custom-gguf", path, "--yes", "--no-start"], "Add model")   # setup picks what fits this PC
+
+    def remove_model(self):
+        p, c = self.selected()
+        if not c or QMessageBox.question(self, "PolyStrata", f"Remove {label_of(p, c)} from the list?\n"
+                                         "Its model files stay on disk; the settings move to terminal/removed-configs.") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        if self.srv.get("loaded") == p:
+            if self.srv.get("source") == "outside":
+                self.stop_outside(self.srv["pid"])
+            else:
+                self.stop_service()
+        dest = TERM / "removed-configs"
+        dest.mkdir(exist_ok=True)
+        for f in (p, TERM / f"run-{p.stem.removeprefix('strata-')}.sh"):
+            if f.exists():
+                f.replace(dest / f.name)
+        self.loaded = None
+        self.refresh_models()
+
+    def closeEvent(self, e):
+        if self.discover.run.running():
+            if QMessageBox.question(self, "PolyStrata", "A model is still downloading. Stop it and close? "
+                                    "Downloading it again later continues where it stopped.") != QMessageBox.StandardButton.Yes:
+                e.ignore()
+                return
+            from installer import stop_process
+            stop_process(self.discover.run.proc)
+            self.discover.run.proc.waitForFinished(15000)
+        if self.dirty():
+            b = QMessageBox.question(self, "PolyStrata", "Save your changes before closing?",
+                                     QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
+                                     | QMessageBox.StandardButton.Cancel)
+            if b == QMessageBox.StandardButton.Cancel:
+                e.ignore()
+                return
+            if b == QMessageBox.StandardButton.Save:
+                self.save()
+        st = QSettings("polystrata", "manager")
+        st.setValue("geometry", self.saveGeometry())
+        st.setValue("split", self.split.saveState())
+        st.setValue("vsplit", self.vsplit.saveState())
+        e.accept()
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")                              # draws every widget itself, so the dark theme looks the same on any desktop
+    app.setDesktopFileName("polystrata-manager")
+    app.setWindowIcon(QIcon(str(Path(__file__).resolve().with_name("polystrata-manager.svg"))))
+    app.setStyleSheet(style())
+    windows = []
+
+    def open_manager(d=None):
+        if d:
+            set_root(d)
+        w = Manager()
+        windows.append(w)
+        w.show()
+        if not w.cfgs:                                  # a new install: straight to the models to download
+            w.show_discover()
+        for x in windows[:-1]:
+            x.close()
+
+    if is_install(ROOT):
+        open_manager()
+    else:
+        welcome = Welcome()
+        welcome.installed.connect(open_manager)
+        welcome.picked.connect(open_manager)
+        windows.append(welcome)
+        welcome.show()
+    sys.exit(app.exec())

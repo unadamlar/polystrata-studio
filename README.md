@@ -12,6 +12,8 @@ A desktop app for [PolyStrata](https://github.com/simplexai-labs/PolyStrata), in
 
 ![Download models](screenshots/discover.png)
 
+![Uncensored models from Hugging Face](screenshots/uncensored.png)
+
 ## What it does
 
 - **Install PolyStrata.** With no PolyStrata on the PC, the app offers to install it. It clones the repository into a folder you pick, then runs PolyStrata's own setup check, which also prepares its Python environment. If git or Python's venv module is missing, the app shows the command that installs it on your distro.
@@ -21,11 +23,17 @@ A desktop app for [PolyStrata](https://github.com/simplexai-labs/PolyStrata), in
   - setup's recommendation for this PC.
 
   The model you pick is installed by PolyStrata's own setup, with a live progress bar. Stopping a download is safe: starting it again continues where it stopped. "Use model files I already have" adds a `.gguf` you already have, with no download.
+
+  Each model links to PolyStrata's guide for it, its files on Hugging Face and its licence.
+- **Uncensored models.** The same page lists uncensored versions of PolyStrata's models from Hugging Face (searches for uncensored, abliterated and heretic GGUFs), most downloaded first, each with a link to its Hugging Face page. These are community uploads that PolyStrata's authors haven't tested:
+  - "Check with PolyStrata" reads the files' headers (a few MB) with PolyStrata's own `strata_inspect.py` and says whether PolyStrata runs it;
+  - the download is checked against the checksums Hugging Face lists, and continues where it stopped if interrupted;
+  - the files go to `community/<owner>--<repo>/` in the model folder, and PolyStrata's setup installs them with `--custom-gguf`.
 - **Run models.** Start, stop and switch models. Models run as a systemd user service (`systemctl --user status polystrata`), or as a background process where there is no systemd. The app also sees a server that was started outside it, and shows which model is loaded and whether it is busy. The server log is underneath.
 - **Settings.** Every engine and server setting is explained, with its default and a recommendation where there is one, and is highlighted when changed. There is a search box, plus filters for advanced settings and changed settings. Defaults that depend on the PC (CPU threads, VRAM left free, the context the model file allows) are worked out for the PC and the selected model.
 - **Model info.** Name, architecture, size, experts, layers, quantization, the file's suggested sampling settings and its licence, read from the GGUF file.
 - **Moved model files.** If a model's files are no longer where its settings say, the app searches the home folder and mounted drives and points the settings at the new place.
-- **Updates.** Checks GitHub every hour and shows the number of waiting changes on the update button.
+- **Updates.** Checks GitHub every hour, shows the number of waiting changes on the update button, and when it last checked.
 
 ## Install
 
@@ -57,7 +65,8 @@ If none is found, it offers to install PolyStrata, or to choose the folder of an
 The app keeps no model list or install logic of its own. It uses what PolyStrata provides:
 
 - `setup.sh` (with `--output jsonl` for installs);
-- the model catalog of PolyStrata's MCP server (`terminal/tools/strata_mcp.py`);
+- the model catalog of PolyStrata's MCP server (`terminal/tools/strata_mcp.py`), and setup's own tables for each model's links;
+- `terminal/tools/strata_inspect.py` to check a Hugging Face model;
 - the run configs in `terminal/strata-*.json`;
 - the server's `/health` and `/status` endpoints.
 
@@ -70,6 +79,7 @@ Your settings changes are saved in the config's `user_args`, which PolyStrata's 
 | `manager.py` | the main window: models, run controls, settings, logs |
 | `schema.py` | every setting: its flag, explanation, default and recommendation |
 | `installer.py` | the install screen and the Download models page |
+| `look.py` | the theme, and list rows drawn as cards |
 | `install.sh` | adds the app to the app menu |
 
 For testing, `POLYSTRATA_UNIT` changes the systemd unit name the app uses (default `polystrata`). Set it so that tests never stop a model you are using.

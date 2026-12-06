@@ -11,6 +11,7 @@ import struct
 import sys
 import threading
 import time
+import traceback
 import urllib.request
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QF
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from schema import NOT_SHOWN, SECTIONS, SETUP_FLAGS  # noqa: E402
 from installer import Discover, Welcome  # noqa: E402
+from look import AMBER, GREEN, GREY, RED, Cards, style  # noqa: E402
 
 POLY_SETTINGS = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "polystrata" / "settings.json"
 
@@ -59,87 +61,6 @@ def set_root(d):
 UNIT = os.environ.get("POLYSTRATA_UNIT", "polystrata")     # the systemd user service models run as
 ALL = {s.key: s for _, ss in SECTIONS for s in ss}
 CONTROL_W = 210        # width of every setting's control, so they line up in one column
-ACCENT = "#7c6cf6"
-
-
-def style():
-    """The dark theme (after LM Studio). Writes the toggle-switch pictures it uses to the cache folder."""
-    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "polystrata-studio"
-    cache.mkdir(parents=True, exist_ok=True)
-    for name, fill, x, knob in (("on", ACCENT, 21, "#ffffff"), ("off", "#3a3a42", 11, "#a1a1aa")):
-        (cache / f"switch-{name}.svg").write_text(
-            f'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="18"><rect width="32" height="18" rx="9" '
-            f'fill="{fill}"/><circle cx="{x}" cy="9" r="6.5" fill="{knob}"/></svg>')
-    return """
-QWidget { background: transparent; color: #e4e4e7; }
-QWidget#root { background: #141417; }
-QFrame#sidebar, QFrame#center, QFrame#panel { background: #1c1c20; border-radius: 10px; }
-QDialog, QMessageBox, QFileDialog, QMenu { background: #1c1c20; }
-QLabel#caption { color: #8b8b94; font-size: 8pt; font-weight: 700; }
-QLabel#status { font-size: 11pt; }
-QLabel#muted, QLabel#help, QLabel#flag { color: #8b8b94; }
-QLabel#flag { font-family: monospace; font-size: 8pt; }
-QLabel#rec { color: #6ee7a8; }
-QLabel#badge { background: ACCENT; color: white; border-radius: 7px; padding: 0 6px; font-size: 8pt; font-weight: 700; }
-QLabel#rowtitle[changed="true"] { color: #c4bcff; font-weight: 600; }
-QFrame#row { border-left: 2px solid transparent; border-radius: 6px; }
-QFrame#row:hover { background: #24242a; }
-QFrame#row[changed="true"] { background: rgba(124, 108, 246, 30); border-left: 2px solid ACCENT; }
-QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QListWidget {
-    background: #25252a; border: 1px solid #33333a; border-radius: 6px; padding: 3px 6px;
-    selection-background-color: #5b4ee6; }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: ACCENT; }
-QComboBox::drop-down { border: none; width: 18px; }
-QComboBox QAbstractItemView { background: #25252a; border: 1px solid #33333a; selection-background-color: #5b4ee6; }
-QPlainTextEdit { font-size: 9pt; }
-QListWidget { padding: 4px; }
-QListWidget::item { padding: 7px 6px; border-radius: 6px; }
-QListWidget::item:selected { background: #2e2a58; color: white; }
-QListWidget::item:hover:!selected { background: #24242a; }
-QPushButton { background: #2a2a31; border: 1px solid #36363e; border-radius: 6px; padding: 5px 12px; }
-QPushButton:hover { background: #33333b; }
-QPushButton:disabled { color: #5a5a64; background: #1f1f24; border-color: #2a2a31; }
-QPushButton#primary { background: #6656f0; border-color: #6656f0; color: white; font-weight: 600; }
-QPushButton#primary:hover { background: #7566f3; }
-QPushButton#primary:disabled { background: #2f2b5c; border-color: #2f2b5c; color: #8f89c4; }
-QPushButton#flat { background: transparent; border: none; text-align: left; padding: 5px 4px; color: #c8c8d0; }
-QPushButton#flat:hover { background: #24242a; }
-QPushButton#flat:disabled { color: #5a5a64; }
-QPushButton#small { padding: 2px 8px; font-size: 8pt; }
-QToolButton { background: transparent; border: none; color: #8b8b94; }
-QToolButton:hover { color: #e4e4e7; }
-QToolButton#info { font-size: 11pt; min-width: 14px; }
-QToolButton#reset { font-size: 11pt; color: ACCENT; min-width: 16px; }
-QToolButton#section { color: #a1a1aa; font-weight: 700; font-size: 8pt; padding: 4px 0; }
-QCheckBox { spacing: 6px; }
-QCheckBox::indicator { width: 32px; height: 18px; }
-QCheckBox::indicator:unchecked { image: url(OFF); }
-QCheckBox::indicator:checked { image: url(ON); }
-QSlider::groove:horizontal { height: 4px; background: #33333a; border-radius: 2px; }
-QSlider::sub-page:horizontal { background: ACCENT; border-radius: 2px; }
-QSlider::handle:horizontal { background: #e4e4e7; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }
-QProgressBar { background: #2a2a31; border: none; border-radius: 3px; }
-QProgressBar::chunk { background: ACCENT; border-radius: 3px; }
-QTabWidget::pane { border: none; }
-QTabBar::tab { background: transparent; color: #8b8b94; padding: 6px 12px; border: none; }
-QTabBar::tab:selected { color: #e4e4e7; border-bottom: 2px solid ACCENT; }
-QFrame#problem { background: rgba(239, 68, 68, 28); border: 1px solid #7f2a2a; border-radius: 8px; }
-QScrollArea { border: none; background: transparent; }
-QScrollBar:vertical { background: transparent; width: 8px; }
-QScrollBar::handle:vertical { background: #3a3a42; border-radius: 4px; min-height: 30px; }
-QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
-QSplitter::handle:horizontal { background: #141417; width: 10px; }
-QSplitter#logsplit::handle { background: #2a2a31; height: 4px; margin: 2px 40%; border-radius: 2px; }
-QSplitter#logsplit::handle:hover { background: #7c6cf6; }
-QLabel#title { font-size: 15pt; font-weight: 600; }
-QLabel#problemtext { background: rgba(239, 68, 68, 28); border: 1px solid #7f2a2a; border-radius: 8px; padding: 8px; }
-QFrame#recbox { background: rgba(124, 108, 246, 30); border: 1px solid #4a3fb0; border-radius: 8px; }
-QTreeWidget { background: #25252a; border: 1px solid #33333a; border-radius: 6px; alternate-background-color: #222227; }
-QTreeWidget::item { padding: 4px 2px; }
-QTreeWidget::item:selected { background: #2e2a58; color: white; }
-QHeaderView::section { background: #1c1c20; color: #8b8b94; border: none; padding: 4px; font-size: 8pt; font-weight: 700; }
-QToolTip { background: #2a2a31; color: #e4e4e7; border: 1px solid #3a3a42; padding: 6px; }
-""".replace("ACCENT", ACCENT).replace("OFF", str(cache / "switch-off.svg")).replace("ON", str(cache / "switch-on.svg"))
 
 
 # ---- config files
@@ -158,6 +79,18 @@ def configs():
 
 def label_of(p, c):
     return c.get("display_name") or c.get("model_name") or p.stem
+
+
+def model_sub(c):
+    """The second line of a model's row: its quantization, size on disk, and engine when it isn't strata-poly."""
+    m = model_path(c)
+    if not m:
+        return Path(str(c.get("exe") or "")).name
+    files = [f for f in shards(m) if f.is_file()]
+    q = QUANT_IN_NAME.search(Path(m).name)
+    parts = [q.group(1) if q else "", f"{sum(f.stat().st_size for f in files) / 1e9:.1f} GB" if files else "",
+             "" if poly(c) else Path(str(c.get("exe"))).name + " engine"]
+    return " · ".join(x for x in parts if x)
 
 
 def groups(args):
@@ -763,7 +696,9 @@ class Manager(QWidget):
         mono.setStyleHint(QFont.StyleHint.Monospace)
 
         # left sidebar: models, run controls, PolyStrata maintenance
-        self.models = QListWidget(wordWrap=True)
+        self.models = QListWidget()
+        self.models.setItemDelegate(Cards(self.models))
+        self.models.setMouseTracking(True)
         self.models.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.models.currentRowChanged.connect(self.select_model)
         self.start_btn = QPushButton("Start", objectName="primary")
@@ -782,11 +717,22 @@ class Manager(QWidget):
             b.clicked.connect(fn)
             self.maint.append(b)
         self.remove_btn, self.update_btn = self.maint[-1], self.maint[1]
-        side, side_lay = card("sidebar", QLabel("MODELS", objectName="caption"), self.models, run, self.chat_btn)
+        logo = QLabel()
+        logo.setPixmap(QIcon(str(Path(__file__).resolve().with_name("polystrata-studio.svg"))).pixmap(26, 26))
+        brand = QHBoxLayout()
+        brand.setSpacing(8)
+        brand.addWidget(logo)
+        brand.addWidget(QLabel("PolyStrata Studio", objectName="brand"), 1)
+        self.update_note = QLabel(objectName="muted", wordWrap=True)
+        self.update_note.setContentsMargins(8, 0, 0, 0)
+        self.update_state = None                            # (changes waiting or None, when checked)
+        side, side_lay = card("sidebar", brand, QLabel("MY MODELS", objectName="caption"), self.models, run, self.chat_btn)
+        side_lay.insertSpacing(1, 8)
         side_lay.addSpacing(10)
         side_lay.addWidget(QLabel("POLYSTRATA", objectName="caption"))
         for b in (self.maint[3], self.update_btn, self.maint[0], self.maint[2], self.remove_btn):
             side_lay.addWidget(b)
+        side_lay.addWidget(self.update_note)
         side.setFixedWidth(270)
 
         # centre: status, memory, problems, logs
@@ -840,7 +786,12 @@ class Manager(QWidget):
         self.vsplit.setStretchFactor(0, 1)                  # window growth goes to the info, not the log
         self.vsplit.setSizes([600, 190])
         self.tabs.setMinimumHeight(90)
-        centre, centre_lay = card("center", self.status, meters, self.mem, self.notice, self.problem, self.vsplit)
+        self.chip = QLabel("STOPPED", objectName="chip")
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        head.addWidget(self.chip, 0, Qt.AlignmentFlag.AlignTop)
+        head.addWidget(self.status, 1)
+        centre, centre_lay = card("center", head, meters, self.mem, self.notice, self.problem, self.vsplit)
         centre_lay.setStretchFactor(self.vsplit, 1)
 
         # right panel: settings
@@ -963,6 +914,7 @@ class Manager(QWidget):
         self.models.clear()
         for p, c in self.cfgs:
             self.models.addItem(label_of(p, c))
+            self.models.item(self.models.count() - 1).setData(Cards.SUB, model_sub(c))
         self.models.blockSignals(False)
         names = [p for p, _ in self.cfgs]
         self.cur = -1
@@ -1277,6 +1229,8 @@ class Manager(QWidget):
         self.srv = {"source": source, "pid": pid, "port": port, "health": health, "loaded": loaded_p if source else None,
                     "label": label, "state": state}
 
+        chip = ("FAILED", "failed") if state == "failed" else ("STOPPED", "") if not source else \
+            ("LOADING", "loading") if not health else ("RUNNING", "ready")
         if state == "failed":
             at = f" at {when[0]}" if when else ""
             self.status.setText(f"<b>No model running.</b> The last start{at} failed or crashed: {label}. "
@@ -1300,6 +1254,7 @@ class Manager(QWidget):
             else:
                 st = get_json(port, "/status", key) or {}
                 if st.get("busy"):
+                    chip = ("ANSWERING", "busy")
                     tps = f", {st['tokens_per_s']} tok/s" if st.get("tokens_per_s") else ""
                     doing = f"answering ({st.get('elapsed_s', 0):.0f} s{tps})"
                     if st.get("queued"):
@@ -1310,6 +1265,12 @@ class Manager(QWidget):
             self.status.setText(f"{line}<br>API: http://127.0.0.1:{port}/v1{where}")
             if health:
                 self.started_at = None
+        if self.chip.text() != chip[0]:
+            self.chip.setText(chip[0])
+            self.chip.setProperty("state", chip[1])
+            self.chip.style().unpolish(self.chip)
+            self.chip.style().polish(self.chip)
+        self.show_update_note()
         if source and loaded_c:
             self.show_log(loaded_c.get("log"))
         self.show_memory(int((loaded_c or self.selected()[1] or {}).get("gpu") or 0))
@@ -1322,23 +1283,17 @@ class Manager(QWidget):
         self.update_buttons()
 
     def decorate(self):
-        """Mark the loaded model and models that can't start in the list."""
+        """Chips on the list's rows: the loaded model's state, and models that can't start."""
         for i, (p, c) in enumerate(self.cfgs):
             it = self.models.item(i)
-            text, color, tip = label_of(p, c), None, label_of(p, c)
+            chips, tip = [], label_of(p, c)
             if p == self.srv.get("loaded"):
                 h = self.srv.get("health")
-                text = f"● {text}\n    {('loaded' if h.get('loaded') else 'unloaded until the next request') if h else 'loading…'}"
-                color = QColor("#6ee7a8")
+                chips = [("Loaded", GREEN) if h and h.get("loaded") else ("Unloaded", GREY) if h else ("Loading", AMBER)]
             elif problems(c):
-                text = f"⚠ {text}\n    files missing"
-                color, tip = QColor("#f87171"), "\n".join(problems(c))
-            if it.text() != text:
-                it.setText(text)
-                f = it.font()
-                f.setBold(p == self.srv.get("loaded"))
-                it.setFont(f)
-                it.setForeground(color if color else self.models.palette().text())
+                chips, tip = [("Files missing", RED)], "\n".join(problems(c))
+            if it.data(Cards.CHIPS) != chips:
+                it.setData(Cards.CHIPS, chips)
                 it.setToolTip(tip)
 
     def update_buttons(self):
@@ -1459,8 +1414,23 @@ class Manager(QWidget):
             self.updates_out.append(count_updates())
         threading.Thread(target=work, daemon=True).start()
 
+    def show_update_note(self):
+        """When PolyStrata was last checked for updates, and what was found, in words that stay current."""
+        if not self.update_state:
+            self.update_note.setText("Checking for updates…" if self.checking else "")
+            return
+        n, at = self.update_state
+        mins = int((time.time() - at) // 60)
+        ago = "just now" if mins < 1 else f"{mins} min ago" if mins < 60 else f"at {time.strftime('%H:%M', time.localtime(at))}"
+        found = "Couldn't reach GitHub" if n is None else "Up to date" if not n else f"{n} update{'s' * (n != 1)} waiting"
+        text = f"{found} · {'tried' if n is None else 'checked'} {ago}"
+        if self.update_note.text() != text:
+            self.update_note.setText(text)
+
     def show_updates(self, n):
         self.checking = False
+        self.update_state = (n, time.time())
+        self.show_update_note()
         when = time.strftime("%H:%M")
         if n is None:
             self.update_btn.setText("Update PolyStrata")
@@ -1519,9 +1489,7 @@ class Manager(QWidget):
                                     "Downloading it again later continues where it stopped.") != QMessageBox.StandardButton.Yes:
                 e.ignore()
                 return
-            from installer import stop_process
-            stop_process(self.discover.run.proc)
-            self.discover.run.proc.waitForFinished(15000)
+            self.discover.run.stop(wait=True)
         if self.dirty():
             b = QMessageBox.question(self, "PolyStrata", "Save your changes before closing?",
                                      QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
@@ -1540,6 +1508,7 @@ class Manager(QWidget):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    sys.excepthook = lambda *e: traceback.print_exception(*e)   # PyQt6 would close the app on an error in any callback
     app.setStyle("Fusion")                              # draws every widget itself, so the dark theme looks the same on any desktop
     app.setDesktopFileName("polystrata-studio")
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().with_name("polystrata-studio.svg"))))

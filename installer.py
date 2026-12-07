@@ -772,11 +772,11 @@ class Discover(QWidget):
         self.context.addItem("Setup decides", None)
         for n in self.cat.get("contexts", []):
             self.context.addItem(f"{n // 1024}K tokens", n)
-        self.fill_list()
-        self.show_family(rec.get("family"), rec.get("model"))
         if not isinstance(self.community, dict) and self.community != "searching":   # first time, or it failed
             self.community = "searching"
             self.background.run(lambda: community_models(self.fams.values()), self.found)
+        self.fill_list()
+        self.show_family(rec.get("family"), rec.get("model"))
 
     def fill_list(self):
         rec = self.cat.get("recommendation") or {}
@@ -805,27 +805,37 @@ class Discover(QWidget):
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             item.setData(Cards.SUB, " ")
             self.families.addItem(item)
+        self.nomatch = QListWidgetItem()
+        self.nomatch.setFlags(Qt.ItemFlag.NoItemFlags)
+        self.nomatch.setData(Cards.SUB, " ")
+        self.families.addItem(self.nomatch)
         self.families.blockSignals(False)
         self.filter_list()
 
     def filter_list(self):
         """Hides entries without every typed word in their name, uploader or description, and headers left empty."""
+        if not self.families.count():                  # the model list didn't load
+            return
         words = self.search.text().lower().split()
-        header = None
-        for i in range(self.families.count()):
+        header, matched = None, False
+        for i in range(self.families.count() - 1):     # the last item is the no-match line
             item = self.families.item(i)
             if item.data(Cards.HEADER):
-                header, shown = item, False
+                header = item
                 item.setHidden(bool(words))
                 continue
             d = item.data(Qt.ItemDataRole.UserRole)
-            f = d and d[1] if d and d[0] == "family" else {}
+            f = d[1] if d and d[0] == "family" else {}
             text = " ".join([item.text(), item.data(Cards.SUB) or "", f.get("about") or "", f.get("by") or "",
                              (d[1].get("repo") or d[1].get("id") or "") if d else ""]).lower()
             hide = bool(words) and (not d or not all(w in text for w in words))
             item.setHidden(hide)
-            if header and not hide:
-                header.setHidden(False)
+            if d and not hide:
+                matched = True
+                if header:
+                    header.setHidden(False)
+        self.nomatch.setText(f"No models match \"{self.search.text().strip()}\".")
+        self.nomatch.setHidden(not words or matched)
 
     def header(self, text):
         item = QListWidgetItem(text)

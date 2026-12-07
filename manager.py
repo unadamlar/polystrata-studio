@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """PolyStrata manager: start and stop models, edit every setting with explanations, update PolyStrata."""
+import functools
 import json
 import os
 import re
@@ -314,16 +315,28 @@ def gpu_memory(index=0):
         return None
 
 
+@functools.cache
+def nvidia_sm(index):
+    """CUDA compute capability of NVIDIA GPU `index` (8.9 = RTX 40 series), or None."""
+    try:
+        return float(subprocess.run(["nvidia-smi", "-i", str(index), "--query-gpu=compute_cap", "--format=csv,noheader"],
+                                    capture_output=True, text=True, timeout=3, **NO_WINDOW).stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
 def context(c):
     """What the settings' defaults depend on: this machine, and the selected model (c may be None)."""
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
-    ctx = {"cpus": cpus, "p_threads": cpu_count("core"), "e_threads": cpu_count("atom")}
+    ctx = {"cpus": cpus, "p_threads": cpu_count("core"), "e_threads": cpu_count("atom"),
+           "draft_vocab": str(TERM / "data" / "draft_vocab.bin"), "sm": nvidia_sm(int((c or {}).get("gpu") or 0))}
     if (mem := gpu_memory(int((c or {}).get("gpu") or 0))):
         ctx["vram_mib"] = mem[1]
     if c and (m := model_path(c)):
         files = [f for f in shards(m) if f.is_file()]
         ctx["model_mib"] = sum(f.stat().st_size for f in files) >> 20
         ctx["model_ctx"] = gguf_value(m, ".context_length") if files else None
+        ctx["arch"] = gguf_value(m, "general.architecture") if files else None
         # free RAM as the engine sees it at load: what's free now plus what a running engine holds
         engine = Path(c.get("exe", "strata-poly")).name
         held = sum(q.info["memory_info"].rss for q in psutil.process_iter(["name", "memory_info"])
@@ -499,7 +512,8 @@ class Row(QFrame):
         elif s.kind in ("choice", "cbool"):
             self.w = QComboBox()
             self.w.addItem("Default")
-            self.w.addItems(s.choices or ("on", "off"))
+            if not callable(s.choices):                 # else filled in by apply()
+                self.w.addItems(s.choices or ("on", "off"))
             self.w.currentIndexChanged.connect(self.changed)
         elif s.kind == "slider":
             self.slider = QSlider(Qt.Orientation.Horizontal, pageStep=1)
@@ -576,7 +590,14 @@ class Row(QFrame):
         self.t = {k: (v(ctx) if callable(v) else v) for k, v in
                   (("default", s.default), ("help", s.help), ("rec", s.rec), ("rec_value", s.rec_value), ("lo", s.lo),
                    ("hi", s.hi))}
+        self.fits = not s.models or ctx.get("arch") in s.models
         d = self.t["default"]
+        if callable(s.choices):
+            self.w.blockSignals(True)
+            self.w.clear()
+            self.w.addItem("Default")
+            self.w.addItems(s.choices(ctx))
+            self.w.blockSignals(False)
         if s.kind in ("choice", "cbool"):
             self.w.setItemText(0, f"Default ({d})")
         elif s.kind == "slider":
@@ -687,7 +708,7 @@ class Section(QWidget):
         self.badge.setVisible(bool(n))
         shown = 0
         for r in self.rows:
-            vis = r.matches(text) and (advanced or not r.s.advanced or r.is_changed() or bool(text)) \
+            vis = (r.fits or r.is_changed()) and r.matches(text) and (advanced or not r.s.advanced or r.is_changed() or bool(text)) \
                 and (not only_changed or r.is_changed()) and (engine or not r.s.key.startswith("--"))
             r.setVisible(open_ and vis)
             shown += vis

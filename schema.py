@@ -11,6 +11,7 @@ default, help, rec, rec_value, lo, hi: text, or a function of the context the ma
       (cpus, p_threads, e_threads, vram_mib, ram_free_mib, model_mib, model_ctx), so they fit any machine and model.
 """
 from dataclasses import dataclass
+from pathlib import Path
 
 
 def threads_default(cpus):
@@ -44,6 +45,18 @@ def ctx_help(ctx):
                "rope scaling, which setup adds when you pick such a length there." if n else ""))
 
 
+# model types (GGUF general.architecture) as the engine names them
+QWEN35, QWEN4, INKLING = ("qwen35moe", "clover_moe"), ("qwen4exp",), ("inkling2", "inkling2_loop")
+
+
+def kv_formats(ctx):
+    """The --kv formats the engine takes for this model and card (engine.cpp refuses the others)."""
+    a = ctx.get("arch")
+    big = a in QWEN35 + QWEN4 + INKLING
+    return (("fp16",) + (("q8_0",) if big or a in ("kolibri1", "flint", "lfm2moe", "laguna") else ())
+            + (("q4_0",) if big else ()) + (("nvfp4",) if a in QWEN4 and (ctx.get("sm") or 0) >= 8 else ()))
+
+
 @dataclass
 class Setting:
     key: str
@@ -53,8 +66,9 @@ class Setting:
     help: object
     rec: object = ""        # recommendation, in words ("" = none)
     rec_value: object = ""  # value "Use recommended" sets ("" = none; "default" = unset)
-    choices: tuple = ()
+    choices: object = ()    # or a function of ctx
     advanced: bool = False
+    models: tuple = ()      # model types it works on (hidden for others unless set); () = all
     lo: object = 0          # slider range
     hi: object = 0
 
@@ -73,30 +87,34 @@ section(
     Setting("--kv", "Conversation memory format", "choice", "fp16",
             "How the conversation's attention memory is stored on the GPU. fp16 is exact. q8_0 takes half the VRAM, "
             "which leaves more room for the model itself; answers can differ very slightly. q4_0 is a quarter, "
-            "mainly for use with \"Conversation memory kept on GPU\" below.",
-            "q8_0: half the memory of fp16, answers almost the same.", "q8_0",
-            choices=("fp16", "q8_0", "q4_0")),
+            "mainly for use with \"Conversation memory kept on GPU\" below. nvfp4 (Qwen4 on NVIDIA RTX 30 series or newer) "
+            "is about half of q8_0, not with BasinKV. Only the formats the engine takes for this model are listed.",
+            lambda ctx: "q8_0: half the memory of fp16, answers almost the same." if "q8_0" in kv_formats(ctx) else "",
+            lambda ctx: "q8_0" if "q8_0" in kv_formats(ctx) else "", choices=kv_formats),
     Setting("--kv-whole", "Reserve full context at load", "flag", "off",
             "Takes VRAM for the whole context length at start instead of as the chat grows. Fewer surprises late in a "
             "long chat, but less VRAM for the model the rest of the time, so shorter chats are slower.",
-            "Off.", "default", advanced=True),
+            "Off.", "default"),
     Setting("--kv-resident", "Conversation memory kept on GPU", "int", "0 = all of it on the GPU",
             "Keeps only this many tokens of conversation memory in VRAM and streams the rest from RAM. Saves VRAM on "
             "very long chats at some speed cost.",
-            "Leave unset unless VRAM runs out on long chats.", "default", advanced=True),
+            "Leave unset unless VRAM runs out on long chats.", "default", models=QWEN35 + QWEN4),
     Setting("--basinkv", "BasinKV long-context offload", "flag", "off",
             "Experimental: keeps a small part of the conversation memory on the GPU and moves the rest to RAM, picking "
             "the parts that matter for each step. Big VRAM saving at 128-256K; PolyStrata reports full recall in its "
-            "tests.", "Off, unless VRAM runs out on long chats.", "default", advanced=True),
+            "tests.", "Off, unless VRAM runs out on long chats.", "default", models=QWEN35 + QWEN4 + INKLING),
     Setting("--basinkv-resident", "BasinKV: tokens kept on GPU", "int", "2048 per layer",
-            "BasinKV only: how many recent tokens stay on the GPU (multiple of 256).", advanced=True),
+            "BasinKV only: how many recent tokens stay on the GPU (multiple of 256).", advanced=True,
+            models=QWEN35 + QWEN4 + INKLING),
     Setting("--basinkv-cap", "BasinKV: blocks fetched per step", "int", "8",
             "BasinKV only: most memory blocks pulled from RAM per step (1-64). Higher is more accurate, slower.",
-            advanced=True),
+            advanced=True, models=QWEN35 + QWEN4 + INKLING),
     Setting("--basinkv-index", "BasinKV: index type", "choice", "quest",
-            "BasinKV only: how it picks the blocks to fetch.", choices=("quest", "sphere"), advanced=True),
+            "BasinKV only: how it picks the blocks to fetch.", choices=("quest", "sphere"), advanced=True,
+            models=QWEN35 + QWEN4 + INKLING),
     Setting("--basinkv-kv-quant", "BasinKV: RAM storage format", "choice", "int8",
-            "BasinKV only: format of the conversation memory kept in RAM.", choices=("int8", "wht_int4"), advanced=True),
+            "BasinKV only: format of the conversation memory kept in RAM.", choices=("int8", "wht_int4"), advanced=True,
+            models=QWEN35 + QWEN4 + INKLING),
 )
 
 section(
@@ -108,15 +126,23 @@ section(
             "On (PolyStrata's default).", "default"),
     Setting("--window", "Draft window", "int", "8 tokens (3 guessed by the draft layer)",
             "Most tokens checked at once while writing: the known one plus guesses. 1 turns guessing off.",
-            "Leave unset.", "default", advanced=True),
+            "Leave unset.", "default"),
     Setting("--lookup", "Repeat lookup", "int", "3 (0 = off)",
             "Also guesses the next words by finding an earlier place where the last few words appeared. Helps with "
-            "code and quoted text.", "Leave unset.", "default", advanced=True),
+            "code and quoted text.", "Leave unset.", "default"),
     Setting("--draft-model", "External drafter", "text", "none (built-in draft layer)",
-            "Path to a separate draft model, for models that have one (setup can download some with --drafter).",
-            advanced=True),
+            "Path to a separate draft model, for models that have one (setup can download some with --drafter)."),
     Setting("--draft-vocab", "Draft vocabulary", "int", "all of it",
             "The draft layer only guesses among the first N tokens of the vocabulary (0 = all).", advanced=True),
+    Setting("--draft-vocab-file", "Draft word list", "text", "none",
+            lambda ctx: "The draft layer guesses among the tokens in this file. PolyStrata ships one with the 106,000 "
+            f"most common English and Chinese tokens: {ctx['draft_vocab']}. PolyStrata measured 4-6% faster writing "
+            "with it and \"Smaller draft head\" together, same answers. Not with \"Draft vocabulary\" or --batch-mtp.",
+            "PolyStrata's list, with \"Smaller draft head\".",
+            lambda ctx: ctx["draft_vocab"] if Path(ctx["draft_vocab"]).is_file() else "", models=QWEN4),
+    Setting("--draft-head-q4", "Smaller draft head", "flag", "off",
+            "The draft layer picks its guesses with a 4-bit copy of the model's last layer, which is faster and takes "
+            "less VRAM (about 120-145 MB). Same answers.", "On.", "on", models=QWEN4),
     Setting("--threads", "CPU threads", "slider", lambda ctx: str(threads_default(ctx["cpus"])),
             lambda ctx: "CPU threads for the parts of the model that don't fit on the GPU. The default is 70% of the "
             "CPU, because more threads aren't faster: each layer waits for its slowest thread, and a thread that "
@@ -126,11 +152,10 @@ section(
     Setting("--pin-workers", "Pin CPU threads", "text", "off (system decides)",
             lambda ctx: "Keeps each thread on one CPU core. \"auto\" uses performance cores first, then efficiency "
             "cores; or a list like 2,4,6-9. Can help on CPUs with mixed core types"
-            + (", which this one has." if ctx.get("e_threads") else "; this one has a single type."),
-            advanced=True),
+            + (", which this one has." if ctx.get("e_threads") else "; this one has a single type.")),
     Setting("--prompt-batch", "Prompt batch size", "int", "1024 tokens",
             "Prompt tokens read at a time. Larger can read long prompts faster, at about 1.4 MB of VRAM per token.",
-            "Leave unset.", "default", advanced=True),
+            "Leave unset.", "default"),
     Setting("--no-graphs", "Disable CUDA graphs", "flag", "off",
             "Runs the GPU work step by step instead of replaying recorded batches. For troubleshooting only; slower.",
             "Off.", "default", advanced=True),
@@ -163,13 +188,12 @@ section(
             "Runs all expert layers on the CPU. Much slower; for troubleshooting.", "Off.", "default", advanced=True),
     Setting("--ple-direct", "Direct engram table reads", "flag", "off",
             "For models with an engram (PLE) table: reads it straight from disk with a small cache instead of "
-            "through the file cache. Saves RAM. New and opt-in.", advanced=True),
+            "through the file cache. Saves RAM. New and opt-in.", models=QWEN4),
     Setting("--cold-lut", "Repack RAM experts (LUT)", "flag", "off",
-            "Repacks the model parts kept in RAM into a format that can be faster on the CPU. Experimental.",
-            advanced=True),
+            "Repacks the model parts kept in RAM into a format that can be faster on the CPU. Experimental."),
     Setting("--cold-q2-lut", "Shrink RAM experts to 2-bit", "flag", "off",
             "Re-quantizes the model parts kept in RAM to 2 bits. Faster and smaller, but answers get worse.",
-            "Off.", "default", advanced=True),
+            "Off.", "default"),
     Setting("--cpu-share", "CPU share during prompts", "float", "decided by timing (0 = none)",
             "Share of the RAM-held experts the CPU computes while a prompt is read.", advanced=True),
     Setting("--stage-mib", "Prompt staging buffer", "int", "128 MB (grows on long reads)",
@@ -240,15 +264,15 @@ section(
             "Drops words less likely than this share of the top word.", "Leave unset: the app you chat with sends its own, and the model's card lists the values its makers suggest.", "default"),
     Setting("sampling:presence_penalty", "Presence penalty", "float", "client decides (engine: 0)",
             "Pushes the model away from words it already used.",
-            "Leave unset: the app you chat with sends its own, and the model's card lists the values its makers suggest.", "default", advanced=True),
+            "Leave unset: the app you chat with sends its own, and the model's card lists the values its makers suggest.", "default"),
     Setting("sampling:frequency_penalty", "Frequency penalty", "float", "client decides (engine: 0)",
-            "Like presence penalty, scaled by how often a word was used.", advanced=True),
+            "Like presence penalty, scaled by how often a word was used."),
     Setting("sampling:repetition_penalty", "Repetition penalty", "float", "client decides (engine: 1 = off)",
-            "llama.cpp-style repeat penalty.", "Leave unset: the app you chat with sends its own, and the model's card lists the values its makers suggest.", "default", advanced=True),
+            "llama.cpp-style repeat penalty.", "Leave unset: the app you chat with sends its own, and the model's card lists the values its makers suggest.", "default"),
     Setting("sampling:penalty_last_n", "Penalty window", "int", "client decides",
             "How many recent tokens the penalties look at.", advanced=True),
     Setting("sampling:seed", "Seed", "int", "random",
-            "Fixed seed for repeatable sampled answers.", advanced=True),
+            "Fixed seed for repeatable sampled answers."),
     Setting("cfg:fit_max_tokens", "Shorten reply limit to fit", "cbool", "on",
             "If a request asks for more reply tokens than the context has left, shorten the limit instead of "
             "refusing (off = refuse like llama.cpp).", "On.", "default"),
@@ -256,7 +280,7 @@ section(
             "When a conversation no longer fits, leave out its oldest turns (keeping the system prompt and last turn) "
             "instead of refusing."),
     Setting("cfg:truncate_middle", "Trim oversized prompts", "cbool", "off",
-            "Cut the middle of a prompt that doesn't fit, keeping its start and end.", advanced=True),
+            "Cut the middle of a prompt that doesn't fit, keeping its start and end."),
     Setting("cfg:anthropic_thinking", "Thinking for Anthropic API", "choice", "model",
             "For Anthropic-style requests that don't ask for thinking: think as the model normally does, or not.",
             choices=("model", "on_request"), advanced=True),
@@ -286,18 +310,18 @@ section(
     Setting("--batch", "Parallel requests", "int", "0 = one at a time",
             "Answers up to N requests together (at most 16), for example two apps at the same time. Each takes its "
             "own conversation memory.", "Leave unset unless two apps often send requests at once.",
-            "default", advanced=True),
+            "default"),
     Setting("cfg:idle_unload_s", "Unload when idle", "int", "never",
             "Frees the GPU after this many seconds without requests; the next request loads it again (about 10 s).",
             "Leave unset, or set it (for example 1800) if you use the GPU for other things like games.", "default"),
     Setting("cfg:lazy_load", "Load on first request", "cbool", "off",
             "Start the server without loading the model; the first request loads it."),
     Setting("cfg:switch_on_request", "Switch model by name", "cbool", "off",
-            "List every installed model to clients and load whichever one a request names.", advanced=True),
+            "List every installed model to clients and load whichever one a request names."),
     Setting("cfg:engine_silence_s", "Engine timeout", "int", "300 s (0 = wait forever)",
             "End a request when the engine says nothing for this long.", advanced=True),
     Setting("cfg:api_monitor", "Request monitor", "cbool", "off",
-            "Keep the last 100 prompts and answers in memory for the /api-monitor page.", advanced=True),
+            "Keep the last 100 prompts and answers in memory for the /api-monitor page."),
     Setting("cfg:open_browser", "Open browser when ready", "cbool", "off", "", advanced=True),
 )
 
@@ -305,27 +329,30 @@ section(
     "Looped Qwen4 (experimental)",
     Setting("--loop-adapter", "Loop adapter", "text", "none",
             "Path to a Looped Qwen4 add-on that runs the model's layers several times per token. Research feature.",
-            advanced=True),
-    Setting("--loop-passes", "Loop passes", "int", "the adapter's own", "", advanced=True),
-    Setting("--loopcd-hidden", "LoopCD weight", "float", "0 = off", "", advanced=True),
-    Setting("--loopcd-ref", "LoopCD reference", "choice", "first", "", choices=("first", "prev"), advanced=True),
+            advanced=True, models=QWEN4),
+    Setting("--loop-passes", "Loop passes", "int", "the adapter's own", "", advanced=True, models=QWEN4),
+    Setting("--loopcd-hidden", "LoopCD weight", "float", "0 = off", "", advanced=True, models=QWEN4 + INKLING),
+    Setting("--loopcd-ref", "LoopCD reference", "choice", "first", "", choices=("first", "prev"), advanced=True,
+            models=QWEN4),
 )
 
 section(
     "Answer-changing speedups (lower quality)",
     Setting("--tail-skip", "Skip low-ranked experts", "int", "0 = off",
             "Skips RAM-held experts that every token ranks low. Faster; answers change a little.",
-            "Off unless you test answer quality.", "default", advanced=True),
+            "Off unless you test answer quality.", "default"),
     Setting("--skip-weight", "Skip low-weight experts", "float", "0 = off",
-            "Like the above, by weight instead of rank.", "Off.", "default", advanced=True),
+            "Like the above, by weight instead of rank.", "Off.", "default"),
     Setting("--route-top", "Use only top experts", "int", "0 = all",
-            "Uses only each token's top N experts.", "Off.", "default", advanced=True),
+            "Uses only each token's top N experts.", "Off.", "default"),
+    Setting("--cache-bias", "Prefer experts in VRAM", "float", "0 = off",
+            "Makes experts already in VRAM more likely to be picked, so fewer run on the CPU. Faster; answers "
+            "change.", "Off.", "default", models=QWEN35 + QWEN4 + INKLING),
     Setting("--defer-rank", "Expert deferral", "int", "-1 = off",
-            "Computes low-ranked CPU experts in the background while the GPU moves on.", "Off.", "default",
-            advanced=True),
+            "Computes low-ranked CPU experts in the background while the GPU moves on.", "Off.", "default"),
 )
 
 SETUP_FLAGS = {"--model", "--expert-profile"}        # written by setup; shown, not edited
 NOT_SHOWN = ("Not shown: --layer-split and --any-node (several GPUs or CPU sockets), --expert-gpu, --attn-requant, "
-             "--loop-bf16, --prompt-int8, --cache-bias and --batch-mtp (other models), and the engine's test-mode flags (--tokens, --check-batch, --images, --dump-layers, ...). "
+             "--loop-bf16, --prompt-int8 and --batch-mtp (other models), and the engine's test-mode flags (--tokens, --check-batch, --images, --dump-layers, ...). "
              "Add any flag by hand under \"Other engine flags\".")

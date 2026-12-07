@@ -51,6 +51,7 @@ def find_root():
 
 ROOT = find_root() or Path.home() / "PolyStrata"
 TERM = ROOT / "terminal"
+STUDIO = Path(__file__).resolve().parent             # this app's own clone, updated with PolyStrata
 
 
 def set_root(d):
@@ -315,6 +316,28 @@ def gpu_memory(index=0):
         return None
 
 
+def run_engine_help(c):
+    """The engine's --help text for config c, or the error that kept it from running."""
+    env = dict(os.environ)
+    if c.get("lib_dirs"):
+        var = "PATH" if WINDOWS else "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+        env[var] = os.pathsep.join([*map(str, c["lib_dirs"]), env.get(var, "")])
+    try:
+        r = subprocess.run([str(c["exe"]), "--help"], capture_output=True, text=True, timeout=20, env=env, **NO_WINDOW,
+                           cwd=c.get("cwd") or str(TERM))
+        return r.stdout + r.stderr, r.returncode == 0
+    except (OSError, KeyError, subprocess.TimeoutExpired) as e:
+        return f"Couldn't run the engine: {e}", False
+
+
+@functools.cache
+def engine_flags(c_json, mtime):
+    """The flags the installed engine's --help names (None if it didn't run): settings it lacks are hidden.
+    Cached per engine file and its modification time."""
+    text, ok = run_engine_help(json.loads(c_json))
+    return frozenset(re.findall(r"--[a-z0-9][a-z0-9-]*|nvfp4", text)) if ok else None
+
+
 @functools.cache
 def nvidia_sm(index):
     """CUDA compute capability of NVIDIA GPU `index` (8.9 = RTX 40 series), or None."""
@@ -342,6 +365,12 @@ def context(c):
         held = sum(q.info["memory_info"].rss for q in psutil.process_iter(["name", "memory_info"])
                    if q.info["name"] == engine and q.info["memory_info"])
         ctx["ram_free_mib"] = (psutil.virtual_memory().available + held) >> 20
+    if c and poly(c):
+        try:
+            mtime = Path(c["exe"]).stat().st_mtime
+        except (OSError, KeyError):
+            mtime = None
+        ctx["engine_flags"] = engine_flags(json.dumps({k: c.get(k) for k in ("exe", "lib_dirs", "cwd")}), mtime)
     return ctx
 
 
@@ -471,17 +500,44 @@ def ready(port):
     return get_json(port, "/health") is not None
 
 
-def count_updates():
-    """New commits on GitHub not yet installed, or None when GitHub can't be reached."""
+def repos():
+    """The clones the update button updates: PolyStrata, and this app when it is a git clone."""
+    return [ROOT, *([STUDIO] if (STUDIO / ".git").exists() else [])]
+
+
+def count_updates(d):
+    """New commits on GitHub not yet installed in clone d, or None when GitHub can't be reached."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
-        if subprocess.run(["git", "-C", str(ROOT), "fetch", "-q"], capture_output=True, timeout=120, env=env, **NO_WINDOW).returncode:
+        if subprocess.run(["git", "-C", str(d), "fetch", "-q"], capture_output=True, timeout=120, env=env, **NO_WINDOW).returncode:
             return None
-        n = subprocess.run(["git", "-C", str(ROOT), "rev-list", "--count", "HEAD..@{u}"],
+        n = subprocess.run(["git", "-C", str(d), "rev-list", "--count", "HEAD..@{u}"],
                            capture_output=True, text=True, timeout=10, **NO_WINDOW).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return None
     return int(n) if n.isdigit() else None
+
+
+def git_head(d):
+    return subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], capture_output=True, text=True, **NO_WINDOW).stdout
+
+
+def engine_version(folder):
+    try:
+        return str(json.loads((folder / "BUILD.json").read_text()).get("version") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def kept_engine(c):
+    """(engine folder, kept version, installed version) when an update kept the engine it replaced for model c, which
+    setup --rollback-engine swaps back in; else None. Setup keeps one only in engine/ and engine-cuda12/, so models on
+    strata-poly (engine-poly/) have none."""
+    eng = Path(str(c.get("exe", ""))).parent
+    prev = eng / ".previous"
+    if eng.name not in ("engine", "engine-cuda12") or not prev.is_dir() or not any(prev.iterdir()):
+        return None
+    return eng, engine_version(prev), engine_version(eng)
 
 
 def lan_address():
@@ -590,7 +646,9 @@ class Row(QFrame):
         self.t = {k: (v(ctx) if callable(v) else v) for k, v in
                   (("default", s.default), ("help", s.help), ("rec", s.rec), ("rec_value", s.rec_value), ("lo", s.lo),
                    ("hi", s.hi))}
-        self.fits = not s.models or ctx.get("arch") in s.models
+        known = ctx.get("engine_flags")
+        self.fits = (not s.models or ctx.get("arch") in s.models) and (known is None or not s.key.startswith("--")
+                                                                        or s.key in known)
         d = self.t["default"]
         if callable(s.choices):
             self.w.blockSignals(True)
@@ -765,12 +823,12 @@ class Manager(QWidget):
         run.addWidget(self.stop_btn)
         self.maint = []
         for text, fn in (("Check for updates", self.check_updates), ("Update PolyStrata", self.update),
-                         ("Undo engine update", self.rollback),
+                         ("Use the other engine", self.rollback),
                          ("Remove model from list", self.remove_model)):
             b = QPushButton(text, objectName="flat")
             b.clicked.connect(fn)
             self.maint.append(b)
-        self.remove_btn, self.update_btn = self.maint[-1], self.maint[1]
+        self.remove_btn, self.update_btn, self.rollback_btn = self.maint[-1], self.maint[1], self.maint[2]
         logo = QLabel()
         logo.setPixmap(QIcon(str(Path(__file__).resolve().with_name("polystrata-studio.svg"))).pixmap(26, 26))
         brand = QHBoxLayout()
@@ -939,7 +997,7 @@ class Manager(QWidget):
         root.addWidget(self.pages, 1)
 
         QShortcut(QKeySequence.StandardKey.Save, self, activated=lambda: self.dirty() and self.save())
-        QShortcut(QKeySequence.StandardKey.Find, self, activated=self.search.setFocus)
+        QShortcut(QKeySequence.StandardKey.Find, self, activated=lambda: (self.discover.search if self.pages.currentIndex() else self.search).setFocus())
         for keys in (QKeySequence.StandardKey.Back, QKeySequence(Qt.Key.Key_Escape)):
             QShortcut(keys, self, activated=lambda: self.pages.setCurrentIndex(0))
         st = QSettings("polystrata", "manager")
@@ -1400,6 +1458,21 @@ class Manager(QWidget):
         for b in self.maint:
             b.setEnabled(not busy)
         self.remove_btn.setEnabled(bool(c) and not busy)
+        self.show_rollback(c)
+
+    def show_rollback(self, c):
+        """The engine switch shows only when an update kept an engine for the selected model, and names its version."""
+        k = c and kept_engine(c)
+        self.rollback_btn.setVisible(bool(k))
+        if not k:
+            return
+        _, old, now = k
+        num = lambda v: [int(x) for x in re.findall(r"\d+", v)]
+        self.rollback_btn.setText(f"Use engine {old} ({'older' if num(old) < num(now) else 'newer'})" if old and now
+                                  else f"Use engine {old}" if old else "Use the engine kept from before")
+        self.rollback_btn.setToolTip(f"Engine {now or '(unknown version)'} is installed now. An update replaced engine "
+                                     f"{old or '(unknown version)'} and kept it; this puts it back for every model on "
+                                     f"this engine, and keeps {now or 'the current one'} so you can switch again.")
 
     def show_log(self, path):
         try:
@@ -1413,16 +1486,18 @@ class Manager(QWidget):
             self.server_log.verticalScrollBar().setValue(self.server_log.verticalScrollBar().maximum())
 
     # ---- maintenance (setup.sh and git, output streamed to the setup tab)
-    def run(self, program, args, title, refresh=True):
-        """program: a command, or "setup" for PolyStrata's setup."""
+    def run(self, program, args, title, refresh=True, then=None, append=False):
+        """program: a command, or "setup" for PolyStrata's setup. then(exit code) runs when it ends; append keeps the
+        output of the run before."""
         if self.proc:
             return
-        self.setup_log.setPlainText(f"$ {program} {' '.join(args)}\n")
+        line = f"$ {program} {' '.join(args)}\n"
+        self.setup_log.appendPlainText("\n" + line) if append else self.setup_log.setPlainText(line)
         self.tabs.setCurrentWidget(self.setup_log)
         self.proc = QProcess(self)
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self.append_output)
-        self.proc.finished.connect(lambda code, _s: self.done(title, code, refresh))
+        self.proc.finished.connect(lambda code, _s: self.done(title, code, refresh, then))
         if program == "setup":
             start_setup(self.proc, ROOT, *args)
         else:
@@ -1436,9 +1511,11 @@ class Manager(QWidget):
         self.setup_log.insertPlainText(bytes(self.proc.readAllStandardOutput()).decode(errors="replace").replace("\r", "\n"))
         self.setup_log.moveCursor(QTextCursor.MoveOperation.End)
 
-    def done(self, title, code, refresh):
+    def done(self, title, code, refresh, then=None):
         self.setup_log.appendPlainText(f"\n{title}: {'done' if code == 0 else f'failed (exit {code})'}")
         self.proc = None
+        if then:
+            then(code)                                  # before the quiet check, whose git fetch would race its git
         self.check_updates_quietly()
         if refresh:
             self.refresh_models()
@@ -1469,16 +1546,7 @@ class Manager(QWidget):
         p, c = self.selected()
         if not c:
             return
-        env = dict(os.environ)
-        if c.get("lib_dirs"):
-            var = "PATH" if WINDOWS else "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
-            env[var] = os.pathsep.join([*map(str, c["lib_dirs"]), env.get(var, "")])
-        try:
-            r = subprocess.run([str(c["exe"]), "--help"], capture_output=True, text=True, timeout=20, env=env, **NO_WINDOW,
-                               cwd=c.get("cwd") or str(TERM))
-            text = r.stdout + r.stderr
-        except (OSError, KeyError, subprocess.TimeoutExpired) as e:
-            text = f"Couldn't run the engine: {e}"
+        text, _ = run_engine_help(c)
         self.setup_log.setPlainText(f"$ {c.get('exe')} --help\n{text}")
         self.tabs.setCurrentWidget(self.setup_log)
 
@@ -1508,7 +1576,8 @@ class Manager(QWidget):
         self.checking = True
 
         def work():
-            self.updates_out.append(count_updates())
+            n = [count_updates(d) for d in repos()]
+            self.updates_out.append(None if None in n else sum(n))
         threading.Thread(target=work, daemon=True).start()
 
     def show_update_note(self):
@@ -1534,26 +1603,51 @@ class Manager(QWidget):
             self.update_btn.setToolTip(f"Couldn't reach GitHub at {when}; tries again in an hour.")
         else:
             self.update_btn.setText(f"Update PolyStrata ({n})" if n else "Update PolyStrata")
-            self.update_btn.setToolTip(f"{n} new change{'s' if n != 1 else ''} on GitHub (checked {when}). "
+            self.update_btn.setToolTip(f"{n} new change{'s' if n != 1 else ''} to PolyStrata or this app on GitHub (checked {when}). "
                                        "Check for updates lists them." if n else f"Up to date (checked {when}).")
         f = self.update_btn.font()
         f.setBold(bool(n))
         self.update_btn.setFont(f)
 
     def check_updates(self):
+        names = ["PolyStrata", "PolyStrata Studio"]
         self.run(sys.executable, ["-c", "import subprocess as s, sys\n"         # Python, not sh: Windows has no sh
-                                  "git = lambda *a, **k: s.run(['git', *a], **k)\n"
-                                  "git('fetch', '-q').returncode and sys.exit(1)\n"
-                                  "n = git('rev-list', '--count', 'HEAD..@{u}', capture_output=True, text=True).stdout.strip()\n"
-                                  "print(n, 'new change(s) on GitHub:', flush=True)\n"
-                                  "sys.exit(git('log', '--oneline', '--no-decorate', 'HEAD..@{u}').returncode)"],
+                                  "bad = 0\n"
+                                  "for name, d in zip(sys.argv[1::2], sys.argv[2::2]):\n"
+                                  "    git = lambda *a, **k: s.run(['git', '-C', d, *a], **k)\n"
+                                  "    if git('fetch', '-q').returncode:\n"
+                                  "        bad = 1\n"
+                                  "        continue\n"
+                                  "    n = git('rev-list', '--count', 'HEAD..@{u}', capture_output=True, text=True).stdout.strip()\n"
+                                  "    print(f'\\n{name}: {n} new change(s) on GitHub', flush=True)\n"
+                                  "    bad |= git('log', '--oneline', '--no-decorate', 'HEAD..@{u}').returncode\n"
+                                  "sys.exit(bad)",
+                                  *[x for n, d in zip(names, repos()) for x in (n, str(d))]],
                  "Check for updates", refresh=False)
 
     def update(self):
-        self.setup(["--update"], "Update")
+        if self.before_setup():
+            self.run("setup", ["--update"], "Update PolyStrata", then=self.update_studio)
+
+    def update_studio(self, _code):
+        """After PolyStrata's update: pulls this app's own clone, and offers a restart when that changed it."""
+        if STUDIO not in repos():
+            return
+        head = git_head(STUDIO)
+
+        def after(code):
+            if not code and git_head(STUDIO) != head and QMessageBox.question(
+                    self, "PolyStrata", "PolyStrata Studio was updated. Restart it now?") == QMessageBox.StandardButton.Yes:
+                if self.close():
+                    QProcess.startDetached(sys.executable, sys.orig_argv[1:])
+        self.run("git", ["-C", str(STUDIO), "pull", "--ff-only"], "Update PolyStrata Studio", refresh=False, then=after,
+                 append=True)
 
     def rollback(self):
-        self.setup(["--rollback-engine", "--no-start"], "Undo engine update")
+        k = kept_engine(self.selected()[1] or {})
+        if k:
+            self.setup(["--rollback-engine", "--no-start", *(["--cuda", "12"] if k[0].name == "engine-cuda12" else [])],
+                       "Switch engine")
 
     def add_model(self):
         path, _ = QFileDialog.getOpenFileName(self, "First file of the model (…-00001-of-0000N.gguf or a single .gguf)",

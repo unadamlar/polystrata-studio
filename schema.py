@@ -50,11 +50,12 @@ QWEN35, QWEN4, INKLING = ("qwen35moe", "clover_moe"), ("qwen4exp",), ("inkling2"
 
 
 def kv_formats(ctx):
-    """The --kv formats the engine takes for this model and card (engine.cpp refuses the others)."""
+    """The --kv formats the engine takes for this model and card (engine.cpp refuses the others), and knows of."""
     a = ctx.get("arch")
     big = a in QWEN35 + QWEN4 + INKLING
     return (("fp16",) + (("q8_0",) if big or a in ("kolibri1", "flint", "lfm2moe", "laguna") else ())
-            + (("q4_0",) if big else ()) + (("nvfp4",) if a in QWEN4 and (ctx.get("sm") or 0) >= 8 else ()))
+            + (("q4_0",) if big else ()) + (("nvfp4",) if a in QWEN4 and (ctx.get("sm") or 0) >= 8
+               and "nvfp4" in (ctx.get("engine_flags") or {"nvfp4"}) else ()))
 
 
 @dataclass

@@ -675,6 +675,8 @@ class Discover(QWidget):
         rl.addLayout(rec_top)
         rl.addWidget(self.rec_why)
 
+        self.search = QLineEdit(placeholderText="Search models…  (Ctrl+F)", clearButtonEnabled=True)
+        self.search.textChanged.connect(self.filter_list)
         self.families = QListWidget()
         self.families.setItemDelegate(Cards(self.families))
         self.families.setMouseTracking(True)
@@ -726,7 +728,12 @@ class Discover(QWidget):
         for x in (self.title, self.about, self.links, self.warning, self.sizes, self.size_about, self.opts, where, go, self.run):
             (r.addLayout if isinstance(x, QHBoxLayout) else r.addWidget)(x)
         split = QSplitter(childrenCollapsible=False)
-        split.addWidget(self.families)
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.addWidget(self.search)
+        lv.addWidget(self.families)
+        split.addWidget(left)
         split.addWidget(right)
         split.setSizes([320, 700])
         self.error = QLabel(wordWrap=True, objectName="problemtext")
@@ -775,15 +782,16 @@ class Discover(QWidget):
         rec = self.cat.get("recommendation") or {}
         self.families.blockSignals(True)
         self.families.clear()
-        self.header("FROM POLYSTRATA")
+        self.header("SUPPORTED BY POLYSTRATA")
         for f in self.fams.values():
             chips = [(t, c) for t, c, on in (("Recommended", ACCENT, f["family"] == rec.get("family")),
                                              ("Installed", GREEN, any(s["installed"] for s in f["sizes"])),
                                              ("Experimental", AMBER, f["experimental"])) if on]
             n = len(f["sizes"])
-            sub = " · ".join(x for x in (f"{n} size{'s' * (n != 1)}", "reads pictures" if f.get("images") else "") if x)
+            sub = " · ".join(x for x in ((f.get("repo") or "").split("/")[0], f"{n} size{'s' * (n != 1)}",
+                                         "reads pictures" if f.get("images") else "") if x)
             self.entry(f["title"], sub, chips, ("family", f))
-        self.header("UNCENSORED · FROM HUGGING FACE")
+        self.header("UNCENSORED · COMMUNITY UPLOADS")
         if isinstance(self.community, dict) and self.community:
             for fam in self.fams:
                 for m in self.community.get(fam, []):
@@ -798,6 +806,26 @@ class Discover(QWidget):
             item.setData(Cards.SUB, " ")
             self.families.addItem(item)
         self.families.blockSignals(False)
+        self.filter_list()
+
+    def filter_list(self):
+        """Hides entries without every typed word in their name, uploader or description, and headers left empty."""
+        words = self.search.text().lower().split()
+        header = None
+        for i in range(self.families.count()):
+            item = self.families.item(i)
+            if item.data(Cards.HEADER):
+                header, shown = item, False
+                item.setHidden(bool(words))
+                continue
+            d = item.data(Qt.ItemDataRole.UserRole)
+            f = d and d[1] if d and d[0] == "family" else {}
+            text = " ".join([item.text(), item.data(Cards.SUB) or "", f.get("about") or "", f.get("by") or "",
+                             (d[1].get("repo") or d[1].get("id") or "") if d else ""]).lower()
+            hide = bool(words) and (not d or not all(w in text for w in words))
+            item.setHidden(hide)
+            if header and not hide:
+                header.setHidden(False)
 
     def header(self, text):
         item = QListWidgetItem(text)

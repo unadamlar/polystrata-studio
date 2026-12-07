@@ -522,24 +522,6 @@ def git_head(d):
     return subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], capture_output=True, text=True, **NO_WINDOW).stdout
 
 
-def engine_version(folder):
-    try:
-        return str(json.loads((folder / "BUILD.json").read_text()).get("version") or "")
-    except (OSError, ValueError, AttributeError):
-        return ""
-
-
-def kept_engine(c):
-    """(engine folder, kept version, installed version) when an update kept the engine it replaced for model c, which
-    setup --rollback-engine swaps back in; else None. Setup keeps one only in engine/ and engine-cuda12/, so models on
-    strata-poly (engine-poly/) have none."""
-    eng = Path(str(c.get("exe", ""))).parent
-    prev = eng / ".previous"
-    if eng.name not in ("engine", "engine-cuda12") or not prev.is_dir() or not any(prev.iterdir()):
-        return None
-    return eng, engine_version(prev), engine_version(eng)
-
-
 def lan_address():
     """This machine's address on the local network (no packet is sent), or None."""
     import socket
@@ -823,12 +805,11 @@ class Manager(QWidget):
         run.addWidget(self.stop_btn)
         self.maint = []
         for text, fn in (("Check for updates", self.check_updates), ("Update PolyStrata", self.update),
-                         ("Use the other engine", self.rollback),
                          ("Remove model from list", self.remove_model)):
             b = QPushButton(text, objectName="flat")
             b.clicked.connect(fn)
             self.maint.append(b)
-        self.remove_btn, self.update_btn, self.rollback_btn = self.maint[-1], self.maint[1], self.maint[2]
+        self.remove_btn, self.update_btn = self.maint[-1], self.maint[1]
         logo = QLabel()
         logo.setPixmap(QIcon(str(Path(__file__).resolve().with_name("polystrata-studio.svg"))).pixmap(26, 26))
         brand = QHBoxLayout()
@@ -851,7 +832,7 @@ class Manager(QWidget):
         self.models.itemClicked.connect(lambda _: self.pages.setCurrentIndex(0))   # a model card opens its page
         side_lay.addSpacing(10)
         side_lay.addWidget(QLabel("POLYSTRATA", objectName="caption"))
-        for b in (self.maint[3], self.update_btn, self.maint[0], self.maint[2], self.remove_btn):
+        for b in (self.update_btn, self.maint[0], self.remove_btn):
             side_lay.addWidget(b)
         side_lay.addWidget(self.update_note)
         side.setFixedWidth(270)
@@ -1458,21 +1439,6 @@ class Manager(QWidget):
         for b in self.maint:
             b.setEnabled(not busy)
         self.remove_btn.setEnabled(bool(c) and not busy)
-        self.show_rollback(c)
-
-    def show_rollback(self, c):
-        """The engine switch shows only when an update kept an engine for the selected model, and names its version."""
-        k = c and kept_engine(c)
-        self.rollback_btn.setVisible(bool(k))
-        if not k:
-            return
-        _, old, now = k
-        num = lambda v: [int(x) for x in re.findall(r"\d+", v)]
-        self.rollback_btn.setText(f"Use engine {old} ({'older' if num(old) < num(now) else 'newer'})" if old and now
-                                  else f"Use engine {old}" if old else "Use the engine kept from before")
-        self.rollback_btn.setToolTip(f"Engine {now or '(unknown version)'} is installed now. An update replaced engine "
-                                     f"{old or '(unknown version)'} and kept it; this puts it back for every model on "
-                                     f"this engine, and keeps {now or 'the current one'} so you can switch again.")
 
     def show_log(self, path):
         try:
@@ -1642,12 +1608,6 @@ class Manager(QWidget):
                     QProcess.startDetached(sys.executable, sys.orig_argv[1:])
         self.run("git", ["-C", str(STUDIO), "pull", "--ff-only"], "Update PolyStrata Studio", refresh=False, then=after,
                  append=True)
-
-    def rollback(self):
-        k = kept_engine(self.selected()[1] or {})
-        if k:
-            self.setup(["--rollback-engine", "--no-start", *(["--cuda", "12"] if k[0].name == "engine-cuda12" else [])],
-                       "Switch engine")
 
     def add_model(self):
         path, _ = QFileDialog.getOpenFileName(self, "First file of the model (…-00001-of-0000N.gguf or a single .gguf)",

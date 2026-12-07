@@ -33,7 +33,7 @@ A desktop app for [PolyStrata](https://github.com/simplexai-labs/PolyStrata), in
 - **Settings.** Every engine and server setting is explained, with its default and a recommendation where there is one, and is highlighted when changed. There is a search box, plus filters for advanced settings (internal tuning, sub-settings and troubleshooting switches) and changed settings. Defaults that depend on the machine (CPU threads, VRAM left free, the context the model file allows) are worked out for the machine and the selected model. Settings that only some models have show only for those models, and only the conversation memory formats the selected model and graphics card take are offered.
 - **Model info.** Name, architecture, size, experts, layers, quantization, the file's suggested sampling settings and its licence, read from the GGUF file.
 - **Moved model files.** If a model's files are no longer where its settings say, the app searches the home folder and mounted drives and points the settings at the new place.
-- **Updates.** Checks GitHub every hour for new changes to PolyStrata and to this app, shows how many are waiting on the update button, and when it last checked. The update button updates both, then offers to restart the app if it changed. When an update replaced an engine and kept the old one, a button names the kept version and switches to it (PolyStrata keeps one for its `engine/` and `engine-cuda12/` engines, not for strata-poly).
+- **Updates.** Checks GitHub every hour for new changes to PolyStrata and to this app, shows how many are waiting on the update button, and when it last checked. The update button updates both, then offers to restart the app if it changed.
 
 ## Install
 

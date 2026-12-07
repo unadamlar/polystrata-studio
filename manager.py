@@ -325,17 +325,17 @@ def run_engine_help(c):
     try:
         r = subprocess.run([str(c["exe"]), "--help"], capture_output=True, text=True, timeout=20, env=env, **NO_WINDOW,
                            cwd=c.get("cwd") or str(TERM))
-        return r.stdout + r.stderr, r.returncode == 0
+        return r.stdout + r.stderr
     except (OSError, KeyError, subprocess.TimeoutExpired) as e:
-        return f"Couldn't run the engine: {e}", False
+        return f"Couldn't run the engine: {e}"
 
 
 @functools.cache
 def engine_flags(c_json, mtime):
     """The flags the installed engine's --help names (None if it didn't run): settings it lacks are hidden.
     Cached per engine file and its modification time."""
-    text, ok = run_engine_help(json.loads(c_json))
-    return frozenset(re.findall(r"--[a-z0-9][a-z0-9-]*|nvfp4", text)) if ok else None
+    flags = frozenset(re.findall(r"--[a-z0-9][a-z0-9-]*|nvfp4", run_engine_help(json.loads(c_json))))
+    return flags if "--model" in flags else None      # its usage text (exit code 2), not an error
 
 
 @functools.cache
@@ -1546,7 +1546,7 @@ class Manager(QWidget):
         p, c = self.selected()
         if not c:
             return
-        text, _ = run_engine_help(c)
+        text = run_engine_help(c)
         self.setup_log.setPlainText(f"$ {c.get('exe')} --help\n{text}")
         self.tabs.setCurrentWidget(self.setup_log)
 

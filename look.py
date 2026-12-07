@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 from PyQt6.QtCore import QRectF, QSize, Qt
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter
 from PyQt6.QtWidgets import QStyle, QStyledItemDelegate
 
 ACCENT = "#7c6cf6"
@@ -29,7 +29,7 @@ QLabel#caption { color: #7d7d88; font-size: 7.5pt; font-weight: 700; }
 QLabel#title { font-size: 15pt; font-weight: 650; color: #f4f4f6; }
 QLabel#status { font-size: 10.5pt; }
 QLabel#muted, QLabel#help, QLabel#flag { color: #8b8b96; }
-QLabel#flag { font-family: monospace; font-size: 8pt; }
+QLabel#flag { font-family: "MONO"; font-size: 8pt; }
 QLabel#rec { color: #6ee7a8; }
 QLabel#link { color: #a99ffb; }
 QLabel#badge { background: rgba(124, 108, 246, 46); color: #cbc4ff; border: 1px solid rgba(124, 108, 246, 90);
@@ -81,8 +81,8 @@ QToolButton#reset { font-size: 11pt; color: ACCENT; min-width: 16px; }
 QToolButton#section { color: #a1a1ab; font-weight: 700; font-size: 7.5pt; padding: 5px 0; }
 QCheckBox { spacing: 6px; }
 QCheckBox::indicator { width: 32px; height: 18px; }
-QCheckBox::indicator:unchecked { image: url(OFF); }
-QCheckBox::indicator:checked { image: url(ON); }
+QCheckBox::indicator:unchecked { image: url(SWITCH_OFF); }
+QCheckBox::indicator:checked { image: url(SWITCH_ON); }
 QSlider::groove:horizontal { height: 4px; background: #2e2e36; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: ACCENT; border-radius: 2px; }
 QSlider::handle:horizontal { background: #f2f2f5; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }
@@ -115,7 +115,8 @@ QSplitter::handle:horizontal { background: transparent; width: 10px; }
 QSplitter#logsplit::handle { background: transparent; }
 QSplitter#logsplit::handle:hover { background: rgba(124, 108, 246, 60); border-radius: 3px; }
 QToolTip { background: #24242b; color: #e7e7ea; border: 1px solid #383842; padding: 6px; border-radius: 6px; }
-""".replace("ACCENT", ACCENT).replace("OFF", str(cache / "switch-off.svg")).replace("ON", str(cache / "switch-on.svg"))
+""".replace("ACCENT", ACCENT).replace("MONO", QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()) \
+        .replace("SWITCH_OFF", (cache / "switch-off.svg").as_posix()).replace("SWITCH_ON", (cache / "switch-on.svg").as_posix())
 
 
 class Cards(QStyledItemDelegate):

@@ -6,7 +6,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import signal
 import struct
 import sys
 import threading
@@ -15,8 +14,9 @@ import traceback
 import urllib.request
 from pathlib import Path
 
+import psutil
 from PyQt6.QtCore import QProcess, QSettings, Qt, QTimer, QUrl
-from PyQt6.QtGui import QColor, QDesktopServices, QDoubleValidator, QFont, QIcon, QIntValidator, QKeySequence, QShortcut, QTextCursor
+from PyQt6.QtGui import QColor, QDesktopServices, QDoubleValidator, QFont, QFontDatabase, QIcon, QIntValidator, QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QLayout, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout,
@@ -24,10 +24,8 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QF
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from schema import NOT_SHOWN, SECTIONS, SETUP_FLAGS  # noqa: E402
-from installer import Discover, Welcome  # noqa: E402
+from installer import NO_WINDOW, POLY_SETTINGS, WINDOWS, Discover, Welcome, interrupt, start_setup, venv_python  # noqa: E402
 from look import AMBER, GREEN, GREY, RED, Cards, style  # noqa: E402
-
-POLY_SETTINGS = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "polystrata" / "settings.json"
 
 
 def is_install(d):
@@ -59,6 +57,7 @@ def set_root(d):
     ROOT, TERM = Path(d), Path(d) / "terminal"
     QSettings("polystrata", "manager").setValue("root", str(d))
 UNIT = os.environ.get("POLYSTRATA_UNIT", "polystrata")     # the systemd user service models run as
+SYSTEMD = bool(shutil.which("systemd-run"))         # else (Windows, Mac) the server is a background process
 ALL = {s.key: s for _, ss in SECTIONS for s in ss}
 CONTROL_W = 210        # width of every setting's control, so they line up in one column
 
@@ -161,7 +160,14 @@ def problems(c):
     return out
 
 
-SCAN_ROOTS = [Path.home(), Path("/mnt"), Path("/media"), Path("/run/media"), Path("/srv")]
+def scan_roots():
+    """The home folder and the drives a model may have moved to."""
+    home = Path.home()
+    if WINDOWS:
+        return [home, *(Path(d.mountpoint) for d in psutil.disk_partitions() if Path(d.mountpoint).drive != home.drive)]
+    return [home, *(Path(d) for d in ("/mnt", "/media", "/run/media", "/srv", "/Volumes"))]
+
+
 SCAN_SKIP = {"node_modules", ".venv", "venv", "__pycache__", ".git", ".snapshots", "Trash"}
 SCAN_HIDDEN = {".cache", "huggingface", ".lmstudio", "lm-studio"}     # hidden folders downloaders keep models in
 
@@ -169,7 +175,7 @@ SCAN_HIDDEN = {".cache", "huggingface", ".lmstudio", "lm-studio"}     # hidden f
 def scan_gguf():
     """Every .gguf in the home folder and on mounted drives, by file name (about 7 s for 1.4 million files here)."""
     index = {}
-    for top in SCAN_ROOTS:
+    for top in scan_roots():
         for root, dirs, files in os.walk(top):
             dirs[:] = [d for d in dirs if d not in SCAN_SKIP and (not d.startswith(".") or d in SCAN_HIDDEN)]
             for f in files:
@@ -291,7 +297,7 @@ def gpu_memory(index=0):
     """(used, total) VRAM in MiB of GPU `index`: NVIDIA via nvidia-smi, AMD via the amdgpu driver; None otherwise."""
     try:
         out = subprocess.run(["nvidia-smi", "-i", str(index), "--query-gpu=memory.used,memory.total",
-                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3).stdout
+                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3, **NO_WINDOW).stdout
         used, total = (int(x) for x in out.split(","))
         return used, total
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -309,8 +315,9 @@ def gpu_memory(index=0):
 
 
 def context(c):
-    """What the settings' defaults depend on: this PC, and the selected model (c may be None)."""
-    ctx = {"cpus": len(os.sched_getaffinity(0)), "p_threads": cpu_count("core"), "e_threads": cpu_count("atom")}
+    """What the settings' defaults depend on: this computer, and the selected model (c may be None)."""
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    ctx = {"cpus": cpus, "p_threads": cpu_count("core"), "e_threads": cpu_count("atom")}
     if (mem := gpu_memory(int((c or {}).get("gpu") or 0))):
         ctx["vram_mib"] = mem[1]
     if c and (m := model_path(c)):
@@ -318,11 +325,10 @@ def context(c):
         ctx["model_mib"] = sum(f.stat().st_size for f in files) >> 20
         ctx["model_ctx"] = gguf_value(m, ".context_length") if files else None
         # free RAM as the engine sees it at load: what's free now plus what a running engine holds
-        avail = next(int(l.split()[1]) >> 10 for l in open("/proc/meminfo") if l.startswith("MemAvailable"))
-        engine = Path(c.get("exe", "strata-poly")).name[:15]          # pgrep matches the first 15 characters
-        held = sum(int(l.split()[1]) >> 10 for pid in subprocess.run(["pgrep", "-x", engine], capture_output=True,
-                   text=True).stdout.split() for l in open(f"/proc/{pid}/status") if l.startswith("VmRSS"))
-        ctx["ram_free_mib"] = avail + held
+        engine = Path(c.get("exe", "strata-poly")).name
+        held = sum(q.info["memory_info"].rss for q in psutil.process_iter(["name", "memory_info"])
+                   if q.info["name"] == engine and q.info["memory_info"])
+        ctx["ram_free_mib"] = (psutil.virtual_memory().available + held) >> 20
     return ctx
 
 
@@ -390,10 +396,38 @@ def typed(setting, text):
     return text
 
 
-# ---- the server (a systemd user service, so it outlives this window and an OOM kill hits only it)
+# ---- the server: a systemd user service, so it outlives this window and an OOM kill hits only it; without systemd a
+# background process that outlives it too, remembered by its PID and start time
+
+def started():
+    """{pid, created, config, at} of the background process this app started last, or {}."""
+    return json.loads(QSettings("polystrata", "manager").value(f"server/{UNIT}", "{}"))
+
+
+def remember(rec):
+    QSettings("polystrata", "manager").setValue(f"server/{UNIT}", json.dumps(rec))
+
+
+def server_out():
+    """Where the background server's own output goes (with systemd: the journal)."""
+    return TERM / f"{UNIT}.out.log"
+
+
+def alive(rec):
+    try:
+        return abs(psutil.Process(rec["pid"]).create_time() - rec["created"]) < 1     # not another process on a reused PID
+    except (psutil.Error, KeyError):
+        return False
+
 
 def service():
     """(state, config file name, when the state last changed) of the app's service."""
+    if not SYSTEMD:
+        rec = started()
+        if not rec:
+            return "inactive", None, []
+        # it only ends by our Stop, which forgets it: gone without that is a crash or a failed start
+        return "active" if alive(rec) else "failed", rec["config"], [time.strftime("%H:%M", time.localtime(rec["at"]))]
     r = subprocess.run(["systemctl", "--user", "show", UNIT, "-p", "ActiveState", "-p", "Description",
                         "-p", "StateChangeTimestamp"], capture_output=True, text=True)
     props = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
@@ -404,10 +438,10 @@ def service():
 
 def outside_server():
     """(pid, config file name) of a PolyStrata server started outside this app (terminal, setup.sh), if any."""
-    for line in subprocess.run(["pgrep", "-af", "serve/server.py"], capture_output=True, text=True).stdout.splitlines():
-        a = line.split()
-        if "--config" in a[:-1]:
-            return int(a[0]), Path(a[a.index("--config") + 1]).name
+    for q in psutil.process_iter(["pid", "cmdline"]):
+        a = q.info["cmdline"] or []
+        if "--config" in a[:-1] and any(x.replace("\\", "/").endswith("serve/server.py") or x == "serve.server" for x in a):
+            return q.info["pid"], Path(a[a.index("--config") + 1]).name
     return None
 
 
@@ -428,17 +462,17 @@ def count_updates():
     """New commits on GitHub not yet installed, or None when GitHub can't be reached."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
-        if subprocess.run(["git", "-C", str(ROOT), "fetch", "-q"], capture_output=True, timeout=120, env=env).returncode:
+        if subprocess.run(["git", "-C", str(ROOT), "fetch", "-q"], capture_output=True, timeout=120, env=env, **NO_WINDOW).returncode:
             return None
         n = subprocess.run(["git", "-C", str(ROOT), "rev-list", "--count", "HEAD..@{u}"],
-                           capture_output=True, text=True, timeout=10).stdout.strip()
+                           capture_output=True, text=True, timeout=10, **NO_WINDOW).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return None
     return int(n) if n.isdigit() else None
 
 
 def lan_address():
-    """This PC's address on the local network (no packet is sent), or None."""
+    """This computer's address on the local network (no packet is sent), or None."""
     import socket
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
@@ -537,7 +571,7 @@ class Row(QFrame):
         self.details.setVisible(on)
 
     def apply(self, ctx):
-        """Fill in the texts that depend on the PC and the model (schema fields may be functions of ctx)."""
+        """Fill in the texts that depend on the computer and the model (schema fields may be functions of ctx)."""
         s, keep = self.s, self.get() if self.t else None
         self.t = {k: (v(ctx) if callable(v) else v) for k, v in
                   (("default", s.default), ("help", s.help), ("rec", s.rec), ("rec_value", s.rec_value), ("lo", s.lo),
@@ -588,7 +622,7 @@ class Row(QFrame):
             self.w.setCurrentIndex(self.w.findText(str(v)) if v is not None else 0)
         elif k == "slider":
             if v is not None and int(v) > self.slider.maximum():
-                self.slider.setMaximum(int(v))              # a config from a bigger PC: kept as it is
+                self.slider.setMaximum(int(v))              # a config from a bigger computer: kept as it is
                 self.spin.setMaximum(int(v))
             self.slider.setValue(int(self.t["default"]) if v is None else max(int(v), self.t["lo"]))
         else:
@@ -692,8 +726,7 @@ class Manager(QWidget):
         self.srv, self.started_at = {}, None
         self.scan_out, self.scanning, self.scanned_for, self.mounts = None, False, None, ""
         self.updates_out, self.checking = [], False         # updates_out: the background check's result, when done
-        mono = QFont("monospace")
-        mono.setStyleHint(QFont.StyleHint.Monospace)
+        mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
 
         # left sidebar: models, run controls, PolyStrata maintenance
         self.models = QListWidget()
@@ -852,7 +885,7 @@ class Manager(QWidget):
         self.scroll = QScrollArea(widgetResizable=True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setWidget(self.settings_w)
-        self.empty = QLabel("No models installed yet. <b>Download models…</b> on the left picks one for this PC.",
+        self.empty = QLabel("No models installed yet. <b>Download models…</b> on the left picks one for this computer.",
                             wordWrap=True)
         self.save_btn, self.revert_btn = QPushButton("Save", objectName="primary"), QPushButton("Revert")
         self.save_btn.clicked.connect(self.save)
@@ -903,8 +936,8 @@ class Manager(QWidget):
         self.poll()
 
     def show_memory(self, gpu):
-        ram_total, avail = (next(int(l.split()[1]) >> 10 for l in open("/proc/meminfo") if l.startswith(k))
-                            for k in ("MemTotal", "MemAvailable"))
+        vm = psutil.virtual_memory()
+        ram_total, avail = vm.total >> 20, vm.available >> 20
         used = ram_total - avail
         self.ram_bar.setValue(1000 * used // ram_total)
         self.ram_val.setText(f"{used / 1024:.1f} / {ram_total / 1024:.0f} GB")
@@ -993,7 +1026,7 @@ class Manager(QWidget):
         text = "<b>This model can't start: files are missing.</b><br>" + "<br>".join(probs)
         lost = bool(model_missing(c))
         if lost:
-            text += ("<br><br>Searching this PC for the model files…" if self.scanning else
+            text += ("<br><br>Searching this computer for the model files…" if self.scanning else
                      "<br><br>Not found in your home folder or on mounted drives. If it's on a drive that isn't "
                      "connected, connect it; the app looks again on its own.")
         self.problem_text.setText(text)
@@ -1003,7 +1036,7 @@ class Manager(QWidget):
     # ---- finding moved models: a background scan whenever a model's files go missing
     def check_missing(self):
         lost = frozenset(p for p, c in self.cfgs if model_missing(c))
-        mounts, self.mounts = self.mounts, Path("/proc/mounts").read_text()
+        mounts, self.mounts = self.mounts, str(psutil.disk_partitions(all=True))
         if lost and (lost != self.scanned_for or mounts != self.mounts):  # a drive plugged in counts too
             self.start_scan()
         elif not lost:
@@ -1174,7 +1207,7 @@ class Manager(QWidget):
             if QMessageBox.question(self, "PolyStrata", f"{self.srv['label']} was started outside this app. "
                                     f"Stop it and start {label_of(p, c)}?") != QMessageBox.StandardButton.Yes:
                 return
-            self.stop_outside(self.srv["pid"])
+            self.stop_pid(self.srv["pid"])
         else:
             self.stop_service()
         port = c.get("port", 8080)
@@ -1182,18 +1215,22 @@ class Manager(QWidget):
             QMessageBox.warning(self, "PolyStrata", f"Another program is answering on port {port}. "
                                 "Stop it, or change this model's port under Server.")
             return
-        server = [str(TERM / ".venv" / "bin" / "python"), str(TERM / "serve" / "server.py"),
+        server = [str(venv_python(ROOT)), str(TERM / "serve" / "server.py"),
                   "--engine", "strata", "--config", str(p), "--port", str(port)]
-        if shutil.which("systemd-run"):
+        if SYSTEMD:
             # a user service: outlives this window, and a low-memory kill hits only it. No --collect: a failed start
             # stays visible as "failed" until the next start or stop
             r = subprocess.run(["systemd-run", "--user", "--unit", UNIT, "--description", f"PolyStrata {p.name}",
                                 "-p", f"WorkingDirectory={TERM}", *server], capture_output=True, text=True)
             if r.returncode:
                 QMessageBox.warning(self, "PolyStrata", f"Could not start:\n{r.stderr}")
-        else:                                           # no systemd: a detached process, seen like a terminal start
-            subprocess.Popen(server, cwd=TERM, start_new_session=True, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
+        else:       # Windows: CREATE_NO_WINDOW gives it a hidden console of its own, which Stop sends Ctrl+C to
+            with open(server_out(), "wb") as out:
+                proc = subprocess.Popen(server, cwd=TERM, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                        **({"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else
+                                           {"start_new_session": True}))
+            remember({"pid": proc.pid, "created": psutil.Process(proc.pid).create_time(), "config": p.name,
+                      "at": time.time()})
         self.started_at = time.monotonic()
         self.server_log.clear()
         self.poll()
@@ -1203,26 +1240,42 @@ class Manager(QWidget):
             if QMessageBox.question(self, "PolyStrata", f"{self.srv['label']} was started outside this app. Stop it?") \
                     != QMessageBox.StandardButton.Yes:
                 return
-            self.stop_outside(self.srv["pid"])
+            self.stop_pid(self.srv["pid"])
         else:
             self.stop_service()
         self.poll()
 
     def stop_service(self):
-        subprocess.run(["systemctl", "--user", "stop", UNIT], capture_output=True)
-        subprocess.run(["systemctl", "--user", "reset-failed", UNIT], capture_output=True)
-
-    def stop_outside(self, pid):
-        """SIGTERM takes the server's Ctrl+C path (it ends its engine too); wait for it to be gone."""
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
+        if SYSTEMD:
+            subprocess.run(["systemctl", "--user", "stop", UNIT], capture_output=True)
+            subprocess.run(["systemctl", "--user", "reset-failed", UNIT], capture_output=True)
             return
+        if alive(rec := started()):
+            self.stop_pid(rec["pid"])
+        remember({})
+
+    def stop_pid(self, pid):
+        """Stops a server by its Ctrl+C path (SIGTERM; Ctrl+C on Windows), which ends its engine too. What still runs
+        after 30 s is killed, with everything it started."""
+        try:
+            proc = psutil.Process(pid)
+            tree = [proc, *proc.children(recursive=True)]
+            interrupt(pid) if WINDOWS else proc.terminate()
+            wait = 30
+        except psutil.NoSuchProcess:
+            return
+        except (OSError, subprocess.SubprocessError, psutil.Error):
+            wait = 0
         self.status.setText("<b>Stopping…</b>")
-        end = time.monotonic() + 30
-        while Path(f"/proc/{pid}").exists() and time.monotonic() < end:
+        end = time.monotonic() + wait
+        while proc.is_running() and time.monotonic() < end:
             QApplication.processEvents()
             time.sleep(0.1)
+        for q in tree:
+            try:
+                q.kill()
+            except psutil.Error:
+                pass
 
     def poll(self):
         state, name, when = service()
@@ -1247,8 +1300,14 @@ class Manager(QWidget):
             at = f" at {when[0]}" if when else ""
             self.status.setText(f"<b>No model running.</b> The last start{at} failed or crashed: {label}. "
                                 "The server log shows why.")
-            out = subprocess.run(["journalctl", "--user", "-u", UNIT, "-n", "40", "--no-pager", "-o", "cat"],
-                                 capture_output=True, text=True).stdout
+            if SYSTEMD:
+                out = subprocess.run(["journalctl", "--user", "-u", UNIT, "-n", "40", "--no-pager", "-o", "cat"],
+                                     capture_output=True, text=True).stdout
+            else:
+                try:
+                    out = "\n".join(server_out().read_text(errors="replace").splitlines()[-40:])
+                except OSError:
+                    out = ""
             if out != self.server_log.toPlainText():
                 self.server_log.setPlainText(out)
                 self.server_log.verticalScrollBar().setValue(self.server_log.verticalScrollBar().maximum())
@@ -1334,17 +1393,21 @@ class Manager(QWidget):
 
     # ---- maintenance (setup.sh and git, output streamed to the setup tab)
     def run(self, program, args, title, refresh=True):
+        """program: a command, or "setup" for PolyStrata's setup."""
         if self.proc:
             return
         self.setup_log.setPlainText(f"$ {program} {' '.join(args)}\n")
         self.tabs.setCurrentWidget(self.setup_log)
         self.proc = QProcess(self)
-        self.proc.setWorkingDirectory(str(ROOT))
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self.append_output)
         self.proc.finished.connect(lambda code, _s: self.done(title, code, refresh))
-        self.proc.start(program, args)
-        self.proc.closeWriteChannel()                   # a question setup might ask gets end-of-input, never hangs
+        if program == "setup":
+            start_setup(self.proc, ROOT, *args)
+        else:
+            self.proc.setWorkingDirectory(str(ROOT))
+            self.proc.start(program, args)
+            self.proc.closeWriteChannel()
         self.update_buttons()
 
     def append_output(self):
@@ -1371,7 +1434,7 @@ class Manager(QWidget):
                 != QMessageBox.StandardButton.Yes:
             return False
         if self.srv.get("source") == "outside":
-            self.stop_outside(self.srv["pid"])
+            self.stop_pid(self.srv["pid"])
         elif self.srv.get("source"):
             self.stop_service()
         self.loaded = None                              # the refresh afterwards reloads from disk
@@ -1379,7 +1442,7 @@ class Manager(QWidget):
 
     def setup(self, args, title):
         if self.before_setup():
-            self.run(str(ROOT / "setup.sh"), args, title)
+            self.run("setup", args, title)
 
     def engine_help(self):
         p, c = self.selected()
@@ -1387,9 +1450,10 @@ class Manager(QWidget):
             return
         env = dict(os.environ)
         if c.get("lib_dirs"):
-            env["LD_LIBRARY_PATH"] = os.pathsep.join([*map(str, c["lib_dirs"]), env.get("LD_LIBRARY_PATH", "")])
+            var = "PATH" if WINDOWS else "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+            env[var] = os.pathsep.join([*map(str, c["lib_dirs"]), env.get(var, "")])
         try:
-            r = subprocess.run([str(c["exe"]), "--help"], capture_output=True, text=True, timeout=20, env=env,
+            r = subprocess.run([str(c["exe"]), "--help"], capture_output=True, text=True, timeout=20, env=env, **NO_WINDOW,
                                cwd=c.get("cwd") or str(TERM))
             text = r.stdout + r.stderr
         except (OSError, KeyError, subprocess.TimeoutExpired) as e:
@@ -1456,8 +1520,13 @@ class Manager(QWidget):
         self.update_btn.setFont(f)
 
     def check_updates(self):
-        self.run("sh", ["-c", "git fetch -q && n=$(git rev-list --count HEAD..@{u}) && echo \"$n new change(s) on GitHub:\" "
-                              "&& git log --oneline --no-decorate HEAD..@{u}"], "Check for updates", refresh=False)
+        self.run(sys.executable, ["-c", "import subprocess as s, sys\n"         # Python, not sh: Windows has no sh
+                                  "git = lambda *a, **k: s.run(['git', *a], **k)\n"
+                                  "git('fetch', '-q').returncode and sys.exit(1)\n"
+                                  "n = git('rev-list', '--count', 'HEAD..@{u}', capture_output=True, text=True).stdout.strip()\n"
+                                  "print(n, 'new change(s) on GitHub:', flush=True)\n"
+                                  "sys.exit(git('log', '--oneline', '--no-decorate', 'HEAD..@{u}').returncode)"],
+                 "Check for updates", refresh=False)
 
     def update(self):
         self.setup(["--update"], "Update")
@@ -1474,7 +1543,7 @@ class Manager(QWidget):
         if absent:
             QMessageBox.warning(self, "PolyStrata", "That folder doesn't have every file of the model:\n" + "\n".join(absent))
             return
-        self.setup(["--custom-gguf", path, "--yes", "--no-start"], "Add model")   # setup picks what fits this PC
+        self.setup(["--custom-gguf", path, "--yes", "--no-start"], "Add model")   # setup picks what fits this computer
 
     def remove_model(self):
         p, c = self.selected()
@@ -1484,12 +1553,12 @@ class Manager(QWidget):
             return
         if self.srv.get("loaded") == p:
             if self.srv.get("source") == "outside":
-                self.stop_outside(self.srv["pid"])
+                self.stop_pid(self.srv["pid"])
             else:
                 self.stop_service()
         dest = TERM / "removed-configs"
         dest.mkdir(exist_ok=True)
-        for f in (p, TERM / f"run-{p.stem.removeprefix('strata-')}.sh"):
+        for f in (p, *(TERM / f"run-{p.stem.removeprefix('strata-')}.{x}" for x in ("sh", "bat"))):
             if f.exists():
                 f.replace(dest / f.name)
         self.loaded = None
@@ -1523,6 +1592,13 @@ class Manager(QWidget):
 
 
 if __name__ == "__main__":
+    if WINDOWS and not sys.flags.utf8_mode:     # UTF-8 files and output, not the Windows code page; children inherit it
+        os.environ["PYTHONUTF8"] = "1"
+        subprocess.Popen([sys.executable, *sys.orig_argv[1:]])
+        sys.exit()
+    if WINDOWS:       # no console of our own: Qt then gives setup a hidden one, and Ctrl+C there doesn't reach this app
+        import ctypes
+        ctypes.windll.kernel32.FreeConsole()
     app = QApplication(sys.argv)
     sys.excepthook = lambda *e: traceback.print_exception(*e)   # PyQt6 would close the app on an error in any callback
     app.setStyle("Fusion")                              # draws every widget itself, so the dark theme looks the same on any desktop

@@ -1,4 +1,4 @@
-"""Installing PolyStrata and its models: the install screen of a PC without PolyStrata, and the Download models page.
+"""Installing PolyStrata and its models: the install screen of a computer without PolyStrata, and the Download models page.
 
 Both run PolyStrata's own tools: git clone, setup.sh (--check, and --output jsonl for installs) and the model list of
 its MCP server (terminal/tools/strata_mcp.py, standard library only)."""
@@ -17,6 +17,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import psutil
 from PyQt6.QtCore import QObject, QProcess, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QDesktopServices
 from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -25,8 +26,11 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBox
 
 from look import ACCENT, AMBER, GREEN, RED, Cards
 
+WINDOWS = sys.platform == "win32"
 REPO = "https://github.com/simplexai-labs/PolyStrata.git"
-POLY_SETTINGS = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "polystrata" / "settings.json"
+NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}   # a console program would flash one
+POLY_SETTINGS = (Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "PolyStrata" if WINDOWS else
+                 Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "polystrata") / "settings.json"
 FIT_COLOUR = {"fits": "#6ee7a8"}                         # anything else ("may run slower", ...) is amber
 HF = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 GUIDES = REPO.removesuffix(".git") + "/blob/main/docs/models"
@@ -40,8 +44,41 @@ def free_gb(path):
     return shutil.disk_usage(p).free / 1e9
 
 
+def venv_python(root):
+    """The Python of PolyStrata's own environment."""
+    return Path(root) / "terminal" / ".venv" / ("Scripts/python.exe" if WINDOWS else "bin/python")
+
+
+def setup_command(root, *args):
+    """PolyStrata's setup as (program, args). On Windows START-HERE.bat only until it has made the Python environment:
+    after that setup.py directly, as the .bat runs it, which keeps cmd.exe from re-quoting paths with spaces."""
+    if not WINDOWS:
+        return str(Path(root) / "setup.sh"), list(args)
+    if venv_python(root).exists():
+        return str(venv_python(root)), [str(Path(root) / "terminal" / "setup.py"), *args]
+    return "cmd.exe", ["/c", str(Path(root) / "START-HERE.bat"), *args]
+
+
+def interrupt(pid):
+    """Ctrl+C to process `pid` and the processes it started (setup's downloads and compilers; the server's own clean
+    stop). On Windows by attaching a helper to the console the process runs in, as PolyStrata's own tests do."""
+    if not WINDOWS:
+        os.killpg(os.getpgid(pid), signal.SIGINT)
+        return
+    code = ("import ctypes, sys, time; k = ctypes.windll.kernel32; k.FreeConsole()\n"
+            "if not k.AttachConsole(int(sys.argv[1])): sys.exit(1)\n"
+            "k.SetConsoleCtrlHandler(None, 1); k.GenerateConsoleCtrlEvent(0, 0); time.sleep(1.5)")
+    if subprocess.run([sys.executable, "-c", code, str(pid)], creationflags=subprocess.DETACHED_PROCESS,
+                      timeout=30).returncode:
+        raise OSError(f"could not reach process {pid}'s console")
+
+
 def install_command(*packages):
-    """The distro's command that installs packages named the Debian way (git, python3-venv)."""
+    """The command that installs packages named the Debian way (git, python3-venv)."""
+    if WINDOWS:
+        return "winget install -e --id Git.Git"         # git is all an install needs there: START-HERE.bat brings Python
+    if sys.platform == "darwin":
+        return "xcode-select --install"                 # git and the compiler setup builds the Mac engine with
     os_release = Path("/etc/os-release").read_text() if Path("/etc/os-release").exists() else ""
     ids = " ".join(re.findall(r"^(?:ID|ID_LIKE)=\"?([^\"\n]+)", os_release, re.M))
     for key, cmd, names in (("debian ubuntu", "sudo apt install", {}),
@@ -54,12 +91,12 @@ def install_command(*packages):
 
 
 def missing_tools():
-    """What the PC lacks for an install, as (problem, command) pairs."""
+    """What the computer lacks for an install, as (problem, command) pairs."""
     need = []
     if not shutil.which("git"):
         need.append(("git", "git"))
-    ok = subprocess.run(["python3", "-c", "import sys, venv, ensurepip; sys.exit(sys.version_info < (3, 10))"],
-                        capture_output=True).returncode == 0 if shutil.which("python3") else False
+    ok = sys.platform != "linux" or (shutil.which("python3") and subprocess.run(   # elsewhere setup brings its own Python
+        ["python3", "-c", "import sys, venv, ensurepip; sys.exit(sys.version_info < (3, 10))"], capture_output=True).returncode == 0)
     if not ok:
         need.append(("Python 3.10 or newer with venv", "python3-venv"))
     return [(f"{', '.join(n for n, _ in need)} {'is' if len(need) == 1 else 'are'} missing.",
@@ -69,7 +106,7 @@ def missing_tools():
 def graphics_cards():
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=10).stdout
+                             capture_output=True, text=True, timeout=10, **NO_WINDOW).stdout
         cards = [f"{n.strip()}, {int(m) / 1024:.0f} GB" for n, m in (l.rsplit(",", 1) for l in out.splitlines() if "," in l)]
         if cards:
             return cards
@@ -84,7 +121,7 @@ def graphics_cards():
 
 
 def ram_gb():
-    return next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemTotal")) / 2**20
+    return psutil.virtual_memory().total / 2**30
 
 
 def data_dir(root):
@@ -102,7 +139,7 @@ def mcp_call(script, tool, args=None):
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}]
     out = subprocess.run([sys.executable, str(script)], input="".join(json.dumps(m) + "\n" for m in msgs),
-                         capture_output=True, text=True, timeout=120).stdout
+                         capture_output=True, text=True, timeout=120, **NO_WINDOW).stdout
     for line in out.splitlines():
         m = json.loads(line)
         if m.get("id") == 2:
@@ -137,13 +174,14 @@ print(json.dumps(out))
 
 
 def catalog(root, installed_files):
-    """Every family and size setup offers, with what fits this PC, setup's recommendation and each family's links."""
+    """Every family and size setup offers, with what fits this computer, setup's recommendation and each family's links."""
     term = Path(root) / "terminal"
     cat = mcp_call(term / "tools" / "strata_mcp.py", "strata_models")
     known = {f["family"] for f in cat["families"]}
     ram = (cat.get("this_pc") or {}).get("ram_gb") or ram_gb()
     try:
-        out = subprocess.run([sys.executable, "-c", SETUP_TABLES], cwd=term, capture_output=True, text=True, timeout=60).stdout
+        out = subprocess.run([sys.executable, "-c", SETUP_TABLES], cwd=term, capture_output=True, text=True, timeout=60,
+                             **NO_WINDOW).stdout
         tables = json.loads(out or "{}")
     except (OSError, ValueError, subprocess.SubprocessError):
         tables = {}
@@ -297,9 +335,22 @@ def stop_process(proc):
     """Ctrl+C for setup and everything it runs (compilers, downloads): it says "stopped" and a rerun continues."""
     if proc and proc.state() != QProcess.ProcessState.NotRunning:
         try:
-            os.killpg(proc.processId(), signal.SIGINT)      # setup runs in its own group (setsid, below)
-        except OSError:
+            interrupt(proc.processId())                  # setup runs in its own group (start_setup, below)
+        except (OSError, subprocess.SubprocessError):
             proc.kill()
+
+
+def start_setup(proc, root, *args):
+    """Starts setup in `proc` in a process group of its own, so that Ctrl+C (interrupt) reaches only setup's processes.
+    Windows: this app has no console (main), so Qt gives setup a hidden console of its own."""
+    program, args = setup_command(root, *args)
+    proc.setWorkingDirectory(str(Path(root) / "terminal"))
+    if hasattr(proc, "setUnixProcessParameters"):
+        proc.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
+    elif not WINDOWS:                                   # Qt before 6.6 (Debian 12, Ubuntu 22.04)
+        program, args = "setsid", [program, *args]
+    proc.start(program, args)
+    proc.closeWriteChannel()                            # a question setup might ask gets end-of-input, never hangs
 
 
 class SetupRun(QWidget):
@@ -367,14 +418,12 @@ class SetupRun(QWidget):
         self.bar.setRange(0, 0)                         # busy until the first download reports its size
         self.log.appendPlainText(f"$ ./setup.sh {' '.join(args)}\n")
         self.proc = QProcess(self)
-        self.proc.setWorkingDirectory(str(root))
         self.proc.readyReadStandardOutput.connect(self.events)
         self.proc.readyReadStandardError.connect(
             lambda: self.log.appendPlainText(bytes(self.proc.readAllStandardError()).decode(errors="replace")
                                              .replace("\r", "\n").rstrip("\n")))
         self.proc.finished.connect(self.ended)
-        self.proc.start("setsid", [str(Path(root) / "setup.sh"), *args, "--output", "jsonl"])
-        self.proc.closeWriteChannel()
+        start_setup(self.proc, root, *args, "--output", "jsonl")
         self.show()
 
     def events(self):
@@ -431,7 +480,7 @@ class SetupRun(QWidget):
 
 
 class Welcome(QWidget):
-    """Shown when no PolyStrata is found: checks the PC, clones PolyStrata and runs setup's check."""
+    """Shown when no PolyStrata is found: checks the computer, clones PolyStrata and runs setup's check."""
     installed = pyqtSignal(Path)
     picked = pyqtSignal(Path)
 
@@ -441,7 +490,7 @@ class Welcome(QWidget):
         self.resize(760, 640)
         self.proc, self.checks = None, []
         title = QLabel("Install PolyStrata", objectName="title")
-        intro = QLabel("PolyStrata runs large AI models on this PC with one graphics card and the system RAM, and "
+        intro = QLabel("PolyStrata runs large AI models on this computer with one graphics card and the system RAM, and "
                        "serves them to your apps. This installs it in a folder of your own (no root needed); "
                        "the next page picks a model to download.", wordWrap=True)
         cards = graphics_cards()
@@ -526,13 +575,17 @@ class Welcome(QWidget):
         self.run(["git", "clone", "--progress", REPO, str(self.target)], self.cloned)
 
     def run(self, cmd, then):
+        """cmd: a command, or "setup" and setup's arguments."""
         self.log.appendPlainText("$ " + " ".join(cmd))
         self.proc = QProcess(self)
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self.output)
         self.proc.finished.connect(lambda code, _s: then(code))
-        self.proc.start(cmd[0], cmd[1:])
-        self.proc.closeWriteChannel()
+        if cmd[0] == "setup":
+            start_setup(self.proc, self.target, *cmd[1:])
+        else:
+            self.proc.start(cmd[0], cmd[1:])
+            self.proc.closeWriteChannel()
 
     def output(self):
         text = bytes(self.proc.readAllStandardOutput()).decode(errors="replace").replace("\r", "\n")
@@ -555,10 +608,10 @@ class Welcome(QWidget):
     def cloned(self, code):
         if code:
             return self.failed("Downloading PolyStrata failed. Check the internet connection and the output below.")
-        self.state.setText("Checking this PC and preparing PolyStrata's Python environment…")
+        self.state.setText("Checking this computer and preparing PolyStrata's Python environment…")
         self.bar.setRange(0, 0)
         self.checks = []
-        self.run([str(self.target / "setup.sh"), "--check", "--output", "jsonl"], self.checked)
+        self.run(["setup", "--check", "--output", "jsonl"], self.checked)
 
     def checked(self, code):
         self.proc = None
@@ -588,7 +641,7 @@ class Welcome(QWidget):
 
 
 class Discover(QWidget):
-    """Download models: every family and size setup offers, what fits this PC, uncensored versions from Hugging Face,
+    """Download models: every family and size setup offers, what fits this computer, uncensored versions from Hugging Face,
     links to each one's pages, and the install of one."""
     back = pyqtSignal()
     added = pyqtSignal(object)                           # the run config setup wrote
@@ -633,7 +686,7 @@ class Discover(QWidget):
         self.links.setSpacing(6)
         self.warning = QLabel(wordWrap=True, objectName="muted")
         self.sizes = QTreeWidget(rootIsDecorated=False, uniformRowHeights=True)
-        self.sizes.setHeaderLabels(["Size", "Download", "RAM it wants", "On this PC", ""])
+        self.sizes.setHeaderLabels(["Size", "Download", "RAM it wants", "On this computer", ""])
         self.sizes.currentItemChanged.connect(self.size_changed)
         self.size_about = QLabel(wordWrap=True)
         self.context = QComboBox()
@@ -686,7 +739,7 @@ class Discover(QWidget):
         lay.addWidget(split, 1)
 
     def load(self):
-        """Reads the catalog (half a second: setup's tables and the PC check) and fills the page; the uncensored list
+        """Reads the catalog (half a second: setup's tables and the computer check) and fills the page; the uncensored list
         comes from Hugging Face in the background."""
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
@@ -700,10 +753,10 @@ class Discover(QWidget):
             QApplication.restoreOverrideCursor()
         pc = self.cat.get("this_pc") or {}
         gpus = ", ".join(f"{g['name']} {g['vram_gb']:.0f} GB" for g in pc.get("gpus", []) if g.get("usable")) or "no usable graphics card"
-        self.pc.setText(f"This PC: {gpus} · {pc.get('ram_gb', ram_gb()):.0f} GB RAM")
+        self.pc.setText(f"This computer: {gpus} · {pc.get('ram_gb', ram_gb()):.0f} GB RAM")
         rec = self.cat.get("recommendation") or {}
-        self.rec.setText(f"<b>Recommended for this PC:</b> {rec.get('title', '?')} · {rec.get('download_gb', '?')} GB download"
-                         if rec else "<b>No recommendation for this PC.</b>")
+        self.rec.setText(f"<b>Recommended for this computer:</b> {rec.get('title', '?')} · {rec.get('download_gb', '?')} GB download"
+                         if rec else "<b>No recommendation for this computer.</b>")
         self.rec_why.setText(" ".join(t.strip().rstrip(".") + "." for t in [rec.get("why", ""), *rec.get("notes", [])] if t.strip()))
         self.rec_btn.setVisible(bool(rec))
         rank = lambda f: (f["family"] != rec.get("family"), f["experimental"], not any(s["on_this_pc"] == "fits" for s in f["sizes"]))
@@ -894,7 +947,7 @@ class Discover(QWidget):
         if not s or not s.get("community"):
             return
         root = Path(self.host.root())
-        py = root / "terminal" / ".venv" / "bin" / "python"
+        py = venv_python(root)
         cmd = [str(py if py.exists() else sys.executable), str(root / "terminal" / "tools" / "strata_inspect.py"),
                f"hf:{s['community']['id']}", f"[{s['variant'][0]}]{s['variant'][1:]}"]   # a glob: only this variant, not its mtp- file
         self.check.setEnabled(False)
@@ -913,7 +966,8 @@ class Discover(QWidget):
             colour = RED if r.returncode else GREEN
             self.size_about.setText(f"<span style='color:{colour}'>PolyStrata: {html.escape(verdict)}</span>")
             self.host.setup_log.appendPlainText(f"$ {' '.join(cmd)}\n{r.stdout}{r.stderr}")
-        self.background.run(lambda: subprocess.run(cmd, capture_output=True, text=True, timeout=180), done)
+        self.background.run(lambda: subprocess.run(cmd, capture_output=True, text=True, timeout=180, **NO_WINDOW),
+                            done)
 
     def update_where(self):
         d = self.target or data_dir(self.host.root())

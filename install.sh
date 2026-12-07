@@ -3,13 +3,13 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 
-if ! python3 -c 'import PyQt6.QtWidgets' 2>/dev/null; then
-    echo "PyQt6 is missing. Install it, then run this again:"
-    echo "  Arch, CachyOS, Manjaro:  sudo pacman -S python-pyqt6"
-    echo "  Debian, Ubuntu, Mint:    sudo apt install python3-pyqt6"
-    echo "  Fedora:                  sudo dnf install python3-pyqt6"
-    echo "  openSUSE:                sudo zypper install python3-PyQt6"
-    echo "  anything else:           pip install --user PyQt6"
+if ! python3 -c 'import PyQt6.QtWidgets, psutil' 2>/dev/null; then
+    echo "PyQt6 or psutil is missing. Install them, then run this again:"
+    echo "  Arch, CachyOS, Manjaro:  sudo pacman -S python-pyqt6 python-psutil"
+    echo "  Debian, Ubuntu, Mint:    sudo apt install python3-pyqt6 python3-psutil"
+    echo "  Fedora:                  sudo dnf install python3-pyqt6 python3-psutil"
+    echo "  openSUSE:                sudo zypper install python3-PyQt6 python3-psutil"
+    echo "  anything else:           pip install --user PyQt6 psutil"
     exit 1
 fi
 

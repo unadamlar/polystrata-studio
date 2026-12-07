@@ -123,11 +123,36 @@ class Cards(QStyledItemDelegate):
     """List rows drawn as cards: a title, a muted second line and coloured chips. Rows carry them as item data:
     SUB (text), CHIPS ([(text, colour)]); a row with HEADER set is a section caption."""
     SUB, CHIPS, HEADER = Qt.ItemDataRole.UserRole + 11, Qt.ItemDataRole.UserRole + 12, Qt.ItemDataRole.UserRole + 13
+    WRAP = Qt.TextFlag.TextWordWrap
+
+    def __init__(self, view):
+        super().__init__(view)
+        view.setResizeMode(view.ResizeMode.Adjust)          # re-measure wrapped titles when the list is resized
+
+    @staticmethod
+    def fonts(option):
+        title_f = QFont(option.font)
+        title_f.setWeight(QFont.Weight.DemiBold)
+        sub_f = QFont(option.font)
+        sub_f.setPointSizeF(max(7.0, option.font.pointSizeF() - 1.5))
+        chip_f = QFont(sub_f)
+        chip_f.setBold(True)
+        chip_f.setPointSizeF(sub_f.pointSizeF() - 0.5)
+        return title_f, sub_f, chip_f
+
+    def title_extra(self, option, index, width):
+        """Title width left of the chips, and the height its wrapped lines add beyond one line."""
+        title_f, _, chip_f = self.fonts(option)
+        fm = QFontMetrics(chip_f)
+        w = int(width - 30 - sum(fm.horizontalAdvance(t) + 19 for t, _ in index.data(self.CHIPS) or []))
+        fm = QFontMetrics(title_f)
+        return w, fm.boundingRect(0, 0, max(w, 1), 10000, self.WRAP, index.data() or "").height() - fm.height()
 
     def sizeHint(self, option, index):
         if index.data(self.HEADER):
             return QSize(option.rect.width(), 30)
-        return QSize(option.rect.width(), 50 if index.data(self.SUB) else 34)
+        width = self.parent().viewport().width()
+        return QSize(width, (50 if index.data(self.SUB) else 34) + self.title_extra(option, index, width)[1])
 
     def paint(self, p, option, index):
         p.save()
@@ -150,22 +175,18 @@ class Cards(QStyledItemDelegate):
             if selected:
                 p.setBrush(QColor(ACCENT))
                 p.drawRoundedRect(QRectF(r.left(), r.top() + 8, 3, r.height() - 16), 1.5, 1.5)
-        title_f = QFont(option.font)
-        title_f.setWeight(QFont.Weight.DemiBold)
-        sub_f = QFont(option.font)
-        sub_f.setPointSizeF(max(7.0, option.font.pointSizeF() - 1.5))
-        chip_f = QFont(sub_f)
-        chip_f.setBold(True)
-        chip_f.setPointSizeF(sub_f.pointSizeF() - 0.5)
+        title_f, sub_f, chip_f = self.fonts(option)
+        title_w, extra = self.title_extra(option, index, option.rect.width())
         sub = index.data(self.SUB)
-        line1 = QRectF(r.left() + 12, r.top() + (7 if sub else 0), r.width() - 20, 20 if sub else r.height())
+        line1 = QRectF(r.left() + 12, r.top() + (7 if sub else 0), r.width() - 20, 20 + extra if sub else r.height())
+        first_y = line1.center().y() - extra / 2               # middle of the title's first line
         # chips, right to left on the first line
         right = line1.right()
         fm = QFontMetrics(chip_f)
         p.setFont(chip_f)
         for text, colour in reversed(index.data(self.CHIPS) or []):
             w = fm.horizontalAdvance(text) + 14
-            box = QRectF(right - w, line1.center().y() - 9, w, 18)
+            box = QRectF(right - w, first_y - 9, w, 18)
             c = QColor(colour)
             bg = QColor(c)
             bg.setAlpha(42)
@@ -177,9 +198,8 @@ class Cards(QStyledItemDelegate):
             right -= w + 5
         p.setFont(title_f)
         p.setPen(QColor("#ffffff" if selected else "#e7e7ea"))
-        title = QFontMetrics(title_f).elidedText(index.data() or "", Qt.TextElideMode.ElideRight, int(right - line1.left() - 6))
-        p.drawText(QRectF(line1.left(), line1.top(), right - line1.left(), line1.height()),
-                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
+        p.drawText(QRectF(line1.left(), line1.top(), title_w, line1.height()),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | self.WRAP, index.data() or "")
         if sub:
             p.setFont(sub_f)
             p.setPen(QColor("#9a9aa6"))

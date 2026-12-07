@@ -1,4 +1,4 @@
-"""Installing PolyStrata and its models: the install screen of a computer without PolyStrata, and the Download models page.
+"""Installing PolyStrata and its models: the install screen of a machine without PolyStrata, and the Download models page.
 
 Both run PolyStrata's own tools: git clone, setup.sh (--check, and --output jsonl for installs) and the model list of
 its MCP server (terminal/tools/strata_mcp.py, standard library only)."""
@@ -91,7 +91,7 @@ def install_command(*packages):
 
 
 def missing_tools():
-    """What the computer lacks for an install, as (problem, command) pairs."""
+    """What the machine lacks for an install, as (problem, command) pairs."""
     need = []
     if not shutil.which("git"):
         need.append(("git", "git"))
@@ -174,7 +174,7 @@ print(json.dumps(out))
 
 
 def catalog(root, installed_files):
-    """Every family and size setup offers, with what fits this computer, setup's recommendation and each family's links."""
+    """Every family and size setup offers, with what fits this machine, setup's recommendation and each family's links."""
     term = Path(root) / "terminal"
     cat = mcp_call(term / "tools" / "strata_mcp.py", "strata_models")
     known = {f["family"] for f in cat["families"]}
@@ -480,7 +480,7 @@ class SetupRun(QWidget):
 
 
 class Welcome(QWidget):
-    """Shown when no PolyStrata is found: checks the computer, clones PolyStrata and runs setup's check."""
+    """Shown when no PolyStrata is found: checks the machine, clones PolyStrata and runs setup's check."""
     installed = pyqtSignal(Path)
     picked = pyqtSignal(Path)
 
@@ -490,7 +490,7 @@ class Welcome(QWidget):
         self.resize(760, 640)
         self.proc, self.checks = None, []
         title = QLabel("Install PolyStrata", objectName="title")
-        intro = QLabel("PolyStrata runs large AI models on this computer with one graphics card and the system RAM, and "
+        intro = QLabel("PolyStrata runs large AI models on this machine with one graphics card and the system RAM, and "
                        "serves them to your apps. This installs it in a folder of your own (no root needed); "
                        "the next page picks a model to download.", wordWrap=True)
         cards = graphics_cards()
@@ -608,7 +608,7 @@ class Welcome(QWidget):
     def cloned(self, code):
         if code:
             return self.failed("Downloading PolyStrata failed. Check the internet connection and the output below.")
-        self.state.setText("Checking this computer and preparing PolyStrata's Python environment…")
+        self.state.setText("Checking this machine and preparing PolyStrata's Python environment…")
         self.bar.setRange(0, 0)
         self.checks = []
         self.run(["setup", "--check", "--output", "jsonl"], self.checked)
@@ -641,7 +641,7 @@ class Welcome(QWidget):
 
 
 class Discover(QWidget):
-    """Download models: every family and size setup offers, what fits this computer, uncensored versions from Hugging Face,
+    """Download models: every family and size setup offers, what fits this machine, uncensored versions from Hugging Face,
     links to each one's pages, and the install of one."""
     back = pyqtSignal()
     added = pyqtSignal(object)                           # the run config setup wrote
@@ -686,7 +686,7 @@ class Discover(QWidget):
         self.links.setSpacing(6)
         self.warning = QLabel(wordWrap=True, objectName="muted")
         self.sizes = QTreeWidget(rootIsDecorated=False, uniformRowHeights=True)
-        self.sizes.setHeaderLabels(["Size", "Download", "RAM it wants", "On this computer", ""])
+        self.sizes.setHeaderLabels(["Size", "Download", "RAM it wants", "On this machine", ""])
         self.sizes.currentItemChanged.connect(self.size_changed)
         self.size_about = QLabel(wordWrap=True)
         self.context = QComboBox()
@@ -739,7 +739,7 @@ class Discover(QWidget):
         lay.addWidget(split, 1)
 
     def load(self):
-        """Reads the catalog (half a second: setup's tables and the computer check) and fills the page; the uncensored list
+        """Reads the catalog (half a second: setup's tables and the machine check) and fills the page; the uncensored list
         comes from Hugging Face in the background."""
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
@@ -753,10 +753,10 @@ class Discover(QWidget):
             QApplication.restoreOverrideCursor()
         pc = self.cat.get("this_pc") or {}
         gpus = ", ".join(f"{g['name']} {g['vram_gb']:.0f} GB" for g in pc.get("gpus", []) if g.get("usable")) or "no usable graphics card"
-        self.pc.setText(f"This computer: {gpus} · {pc.get('ram_gb', ram_gb()):.0f} GB RAM")
+        self.pc.setText(f"This machine: {gpus} · {pc.get('ram_gb', ram_gb()):.0f} GB RAM")
         rec = self.cat.get("recommendation") or {}
-        self.rec.setText(f"<b>Recommended for this computer:</b> {rec.get('title', '?')} · {rec.get('download_gb', '?')} GB download"
-                         if rec else "<b>No recommendation for this computer.</b>")
+        self.rec.setText(f"<b>Recommended for this machine:</b> {rec.get('title', '?')} · {rec.get('download_gb', '?')} GB download"
+                         if rec else "<b>No recommendation for this machine.</b>")
         self.rec_why.setText(" ".join(t.strip().rstrip(".") + "." for t in [rec.get("why", ""), *rec.get("notes", [])] if t.strip()))
         self.rec_btn.setVisible(bool(rec))
         rank = lambda f: (f["family"] != rec.get("family"), f["experimental"], not any(s["on_this_pc"] == "fits" for s in f["sizes"]))

@@ -315,7 +315,7 @@ def gpu_memory(index=0):
 
 
 def context(c):
-    """What the settings' defaults depend on: this computer, and the selected model (c may be None)."""
+    """What the settings' defaults depend on: this machine, and the selected model (c may be None)."""
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
     ctx = {"cpus": cpus, "p_threads": cpu_count("core"), "e_threads": cpu_count("atom")}
     if (mem := gpu_memory(int((c or {}).get("gpu") or 0))):
@@ -472,7 +472,7 @@ def count_updates():
 
 
 def lan_address():
-    """This computer's address on the local network (no packet is sent), or None."""
+    """This machine's address on the local network (no packet is sent), or None."""
     import socket
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
@@ -571,7 +571,7 @@ class Row(QFrame):
         self.details.setVisible(on)
 
     def apply(self, ctx):
-        """Fill in the texts that depend on the computer and the model (schema fields may be functions of ctx)."""
+        """Fill in the texts that depend on the machine and the model (schema fields may be functions of ctx)."""
         s, keep = self.s, self.get() if self.t else None
         self.t = {k: (v(ctx) if callable(v) else v) for k, v in
                   (("default", s.default), ("help", s.help), ("rec", s.rec), ("rec_value", s.rec_value), ("lo", s.lo),
@@ -622,7 +622,7 @@ class Row(QFrame):
             self.w.setCurrentIndex(self.w.findText(str(v)) if v is not None else 0)
         elif k == "slider":
             if v is not None and int(v) > self.slider.maximum():
-                self.slider.setMaximum(int(v))              # a config from a bigger computer: kept as it is
+                self.slider.setMaximum(int(v))              # a config from a bigger machine: kept as it is
                 self.spin.setMaximum(int(v))
             self.slider.setValue(int(self.t["default"]) if v is None else max(int(v), self.t["lo"]))
         else:
@@ -885,7 +885,7 @@ class Manager(QWidget):
         self.scroll = QScrollArea(widgetResizable=True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setWidget(self.settings_w)
-        self.empty = QLabel("No models installed yet. <b>Download models…</b> on the left picks one for this computer.",
+        self.empty = QLabel("No models installed yet. <b>Download models…</b> on the left picks one for this machine.",
                             wordWrap=True)
         self.save_btn, self.revert_btn = QPushButton("Save", objectName="primary"), QPushButton("Revert")
         self.save_btn.clicked.connect(self.save)
@@ -1026,7 +1026,7 @@ class Manager(QWidget):
         text = "<b>This model can't start: files are missing.</b><br>" + "<br>".join(probs)
         lost = bool(model_missing(c))
         if lost:
-            text += ("<br><br>Searching this computer for the model files…" if self.scanning else
+            text += ("<br><br>Searching this machine for the model files…" if self.scanning else
                      "<br><br>Not found in your home folder or on mounted drives. If it's on a drive that isn't "
                      "connected, connect it; the app looks again on its own.")
         self.problem_text.setText(text)
@@ -1543,7 +1543,7 @@ class Manager(QWidget):
         if absent:
             QMessageBox.warning(self, "PolyStrata", "That folder doesn't have every file of the model:\n" + "\n".join(absent))
             return
-        self.setup(["--custom-gguf", path, "--yes", "--no-start"], "Add model")   # setup picks what fits this computer
+        self.setup(["--custom-gguf", path, "--yes", "--no-start"], "Add model")   # setup picks what fits this machine
 
     def remove_model(self):
         p, c = self.selected()

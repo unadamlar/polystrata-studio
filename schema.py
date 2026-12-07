@@ -8,7 +8,7 @@ key:  "--flag" = engine flag in the config's "args"; "cfg:name" = top-level conf
 kind: flag (on when present) | noflag (on when ABSENT, e.g. MTP = no --no-draft) | int | float | text | choice | cbool
       (config true/false) | slider (int with range lo..hi; at the default value it counts as unset).
 default, help, rec, rec_value, lo, hi: text, or a function of the context the manager reads for the selected model
-      (cpus, p_threads, e_threads, vram_mib, ram_free_mib, model_mib, model_ctx), so they fit any computer and model.
+      (cpus, p_threads, e_threads, vram_mib, ram_free_mib, model_mib, model_ctx), so they fit any machine and model.
 """
 from dataclasses import dataclass
 
@@ -151,7 +151,7 @@ section(
             "Leave unset. It already keeps 4 GB free.", "default"),
     Setting("--lock-experts", "Lock model in RAM", "flag", "off",
             "Stops the system from ever reclaiming that RAM. If the model takes most of the RAM, the desktop and "
-            "other programs can run out and the whole computer can freeze, because locked memory can't be given back.",
+            "other programs can run out and the whole machine can freeze, because locked memory can't be given back.",
             "Off.", "default"),
     Setting("--vram-pool", "Claim VRAM once", "flag", "off",
             "Takes all free VRAM at load and shares it between the model and the conversation memory as the chat "
@@ -272,9 +272,9 @@ section(
     Setting("cfg:port", "Port", "int", "8080",
             "Where the server listens: apps connect to http://127.0.0.1:PORT/v1. Change it only if another program "
             "uses the port, and then change the address in your chat apps too."),
-    Setting("cfg:host", "Listen on", "choice", "127.0.0.1 (this computer only)",
-            "127.0.0.1 = only this computer can connect. 0.0.0.0 = other devices on your network too, at "
-            "http://<this computer's address>:PORT/v1. Set an API key below first, or anyone on the network can use the model.",
+    Setting("cfg:host", "Listen on", "choice", "127.0.0.1 (this machine only)",
+            "127.0.0.1 = only this machine can connect. 0.0.0.0 = other devices on your network too, at "
+            "http://<this machine's address>:PORT/v1. Set an API key below first, or anyone on the network can use the model.",
             "127.0.0.1, unless another device needs it.", "default", choices=("127.0.0.1", "0.0.0.0")),
     Setting("cfg:api_key", "API key", "text", "none (any key accepted)",
             "A password for the API: with one set, every request must carry it, as the header "

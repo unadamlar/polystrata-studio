@@ -2,8 +2,8 @@
 
 A desktop app for [PolyStrata](https://github.com/simplexai-labs/PolyStrata), in the spirit of LM Studio. It can:
 
-- install PolyStrata on a computer that doesn't have it yet;
-- download the models that fit the computer;
+- install PolyStrata on a machine that doesn't have it yet;
+- download the models that fit the machine;
 - start, stop and switch models;
 - edit every engine and server setting;
 - keep PolyStrata up to date.
@@ -16,11 +16,11 @@ A desktop app for [PolyStrata](https://github.com/simplexai-labs/PolyStrata), in
 
 ## What it does
 
-- **Install PolyStrata.** With no PolyStrata on the computer, the app offers to install it. It clones the repository into a folder you pick, then runs PolyStrata's own setup check, which also prepares its Python environment. If git or Python's venv module is missing, the app shows the command that installs it on your distro.
+- **Install PolyStrata.** With no PolyStrata on the machine, the app offers to install it. It clones the repository into a folder you pick, then runs PolyStrata's own setup check, which also prepares its Python environment. If git or Python's venv module is missing, the app shows the command that installs it on your distro.
 - **Download models.** Lists every model PolyStrata's setup offers, with:
   - its download size and the RAM it wants;
-  - whether it fits this computer;
-  - setup's recommendation for this computer.
+  - whether it fits this machine;
+  - setup's recommendation for this machine.
 
   The model you pick is installed by PolyStrata's own setup, with a live progress bar. Stopping a download is safe: starting it again continues where it stopped. "Use model files I already have" adds a `.gguf` you already have, with no download.
 
@@ -30,14 +30,14 @@ A desktop app for [PolyStrata](https://github.com/simplexai-labs/PolyStrata), in
   - the download is checked against the checksums Hugging Face lists, and continues where it stopped if interrupted;
   - the files go to `community/<owner>--<repo>/` in the model folder, and PolyStrata's setup installs them with `--custom-gguf`.
 - **Run models.** Start, stop and switch models. Models run as a systemd user service (`systemctl --user status polystrata`), or as a background process where there is no systemd (and on Windows) that keeps running when the app closes. The app also sees a server that was started outside it, and shows which model is loaded and whether it is busy. The server log is underneath.
-- **Settings.** Every engine and server setting is explained, with its default and a recommendation where there is one, and is highlighted when changed. There is a search box, plus filters for advanced settings and changed settings. Defaults that depend on the computer (CPU threads, VRAM left free, the context the model file allows) are worked out for the computer and the selected model.
+- **Settings.** Every engine and server setting is explained, with its default and a recommendation where there is one, and is highlighted when changed. There is a search box, plus filters for advanced settings and changed settings. Defaults that depend on the machine (CPU threads, VRAM left free, the context the model file allows) are worked out for the machine and the selected model.
 - **Model info.** Name, architecture, size, experts, layers, quantization, the file's suggested sampling settings and its licence, read from the GGUF file.
 - **Moved model files.** If a model's files are no longer where its settings say, the app searches the home folder and mounted drives and points the settings at the new place.
 - **Updates.** Checks GitHub every hour, shows the number of waiting changes on the update button, and when it last checked.
 
 ## Install
 
-Needs Python 3 with PyQt6 and psutil. NVIDIA or AMD graphics, as PolyStrata itself needs. Made for Linux; Windows support is new and not yet tested on a Windows computer.
+Needs Python 3 with PyQt6 and psutil. NVIDIA or AMD graphics, as PolyStrata itself needs. Made for Linux; Windows support is new and not yet tested on a Windows machine.
 
 ```bash
 git clone https://github.com/unadamlar/polystrata-studio.git

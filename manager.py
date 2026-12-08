@@ -18,7 +18,7 @@ import psutil
 from PyQt6.QtCore import QProcess, QSettings, QStandardPaths, Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QDoubleValidator, QFontDatabase, QIcon, QIntValidator, QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                             QLayout, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                             QLayout, QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout,
                              QWidget)
 
@@ -60,7 +60,7 @@ def set_root(d):
 UNIT = os.environ.get("POLYSTRATA_UNIT", "polystrata")     # the systemd user service models run as
 SYSTEMD = bool(shutil.which("systemd-run"))         # else (Windows, Mac) the server is a background process
 ALL = {s.key: s for _, ss in SECTIONS for s in ss}
-PRESET_SKIP = {"cfg:aliases"}      # names of one model, not settings to carry to another
+PRESET_SKIP = {"cfg:aliases", "cfg:api_key"}      # one model's names, and a secret: never in a preset, kept on load
 CONTROL_W = 210        # width of every setting's control, so they line up in one column
 PRESETS = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericConfigLocation)) / "polystrata" / "presets"
 
@@ -629,10 +629,7 @@ class Row(QFrame):
             self.w = QCheckBox()
             self.w.toggled.connect(self.changed)
         elif s.kind in ("choice", "cbool"):
-            self.w = QComboBox()
-            self.w.addItem("Default")
-            if not callable(s.choices):                 # else filled in by apply()
-                self.w.addItems(s.choices or ("on", "off"))
+            self.w = QComboBox()                         # filled in by apply()
             self.w.currentIndexChanged.connect(self.changed)
         elif s.kind == "slider":
             self.slider = QSlider(Qt.Orientation.Horizontal, pageStep=1)
@@ -710,14 +707,12 @@ class Row(QFrame):
         self.fits = (not s.models or ctx.get("arch") in s.models) and (known is None or not s.key.startswith("--")
                                                                         or s.key in known)
         d = self.t["default"]
-        if callable(s.choices):
+        if s.kind in ("choice", "cbool"):     # refilled: a value set() added for the last model must not linger
             self.w.blockSignals(True)
             self.w.clear()
-            self.w.addItem("Default")
-            self.w.addItems(s.choices(ctx))
+            self.w.addItem(f"Default ({d})")
+            self.w.addItems(s.choices(ctx) if callable(s.choices) else s.choices or ("on", "off"))
             self.w.blockSignals(False)
-        if s.kind in ("choice", "cbool"):
-            self.w.setItemText(0, f"Default ({d})")
         elif s.kind == "slider":
             for w in (self.slider, self.spin):
                 w.blockSignals(True)
@@ -1049,13 +1044,14 @@ class Manager(QWidget):
         self.save_btn, self.revert_btn = QPushButton("Save", objectName="primary"), QPushButton("Revert")
         self.save_btn.clicked.connect(self.save)
         self.revert_btn.clicked.connect(lambda: self.select_model(self.models.currentRow(), force=True))
-        self.preset_btns = QPushButton("Save as preset…"), QPushButton("Load preset…")
-        self.preset_btns[0].clicked.connect(self.save_preset)
-        self.preset_btns[1].clicked.connect(self.load_preset)
+        self.presets_btn = QPushButton("Presets")
+        menu = QMenu(self.presets_btn)
+        menu.addAction("Save these settings as a preset…", self.save_preset)
+        menu.addAction("Load a preset…", self.load_preset)
+        self.presets_btn.setMenu(menu)
         foot = QHBoxLayout()
         foot.addWidget(self.summary, 1)
-        for b in self.preset_btns:
-            foot.addWidget(b)
+        foot.addWidget(self.presets_btn)
         foot.addWidget(self.revert_btn)
         foot.addWidget(self.save_btn)
         panel, panel_lay = card("panel", QLabel("SETTINGS", objectName="caption"), self.model_file, self.pictures_box,
@@ -1307,11 +1303,9 @@ class Manager(QWidget):
             self.summary.setText("")
             self.save_btn.setEnabled(False)
             self.revert_btn.setEnabled(False)
-            for b in self.preset_btns:
-                b.setEnabled(False)
+            self.presets_btn.setEnabled(False)
             return
-        for b in self.preset_btns:
-            b.setEnabled(True)
+        self.presets_btn.setEnabled(True)
         n = sum(r.is_changed() for r in self.rows.values())
         engine = poly(self.selected()[1])
         m = sum(r.off_rec() and (engine or not k.startswith("--")) for k, r in self.rows.items())
@@ -1388,8 +1382,13 @@ class Manager(QWidget):
         preset = {"settings": {k: v for k, r in self.rows.items() if k not in PRESET_SKIP and (v := r.get()) is not None}}
         if poly(self.selected()[1]) and self.other.toPlainText().strip():
             preset["other_flags"] = self.other.toPlainText().strip()
-        path.write_text(json.dumps(preset, indent=1) + "\n")
-        self.summary.setText(f"Saved preset {path.name}.")
+        try:
+            path.write_text(json.dumps(preset, indent=1) + "\n")
+        except OSError as e:
+            QMessageBox.warning(self, "PolyStrata", f"Preset not saved: {e.strerror or e}")
+            return
+        self.on_change()
+        self.summary.setText(self.summary.text() + f"  Saved preset {path}.")
 
     def load_preset(self):
         """Puts a preset's settings on screen, every other setting back to its default; Save writes them to the model."""
@@ -1402,27 +1401,42 @@ class Manager(QWidget):
             vals = preset["settings"]
             assert isinstance(vals, dict)
         except (OSError, ValueError, KeyError, TypeError, AssertionError):
-            QMessageBox.warning(self, "PolyStrata", f"{Path(path).name} isn't a preset: it needs a \"settings\" list.")
+            QMessageBox.warning(self, "PolyStrata", f"{Path(path).name} isn't a preset: it has no \"settings\" section.")
             return
+        engine = poly(self.selected()[1])
         skipped = [k for k in vals if k not in self.rows or k in PRESET_SKIP]
+        self.loading = True
         for k, r in self.rows.items():
             if k in PRESET_SKIP:
                 continue
             v = vals.get(k)
-            if isinstance(v, bool) and r.s.kind not in ("flag", "noflag"):
+            if v is False and r.s.kind in ("flag", "noflag"):
+                v = None                                # flag left out: the default
+            elif isinstance(v, bool) and r.s.kind not in ("flag", "noflag"):
                 v = "on" if v else "off"
             elif v is not None and not isinstance(v, bool):
-                v = str(v)
-            if v is not None and (not r.fits or r.s.kind == "choice" and r.w.findText(v) < 0):
-                skipped.append(k)                       # not for this model: its lists don't offer it
-                v = None
-            r.set(v)
-        if poly(self.selected()[1]):
+                v = str(v).strip()
+            # another engine takes none of strata-poly's flags; a list takes only what it offers for this model
+            ok = v is not None and r.fits and (engine or not k.startswith("--")) \
+                and (r.s.kind not in ("choice", "cbool") or r.w.findText(v) > 0) \
+                and (r.s.kind != "slider" or v.isdigit())
+            r.set(v if ok else None)
+            if ok:              # a number field holding text, a switch given a word, a slider below its range
+                ok = str(r.slider.value()) == v if r.s.kind == "slider" else \
+                    r.get() == v and (not isinstance(r.w, QLineEdit) or r.w.hasAcceptableInput())
+                if not ok:
+                    r.set(None)
+            if v is not None and not ok:
+                skipped.append(k)
+        if engine:
             self.other.setPlainText(str(preset.get("other_flags") or ""))
-        if skipped:
-            QMessageBox.information(self, "PolyStrata", "Loaded. Not for this model, so left at the default:\n"
-                                    + "\n".join(ALL[k].label if k in ALL else k for k in skipped))
+        self.loading = False
         self.on_change()
+        self.summary.setText(self.summary.text() + f"  Loaded {Path(path).name}.")
+        if skipped:
+            QMessageBox.information(self, "PolyStrata", "Loaded. Left at the default, because this model doesn't have "
+                                    "them or the preset's value doesn't fit:\n"
+                                    + "\n".join(ALL[k].label if k in ALL else k for k in skipped))
 
     def offer_restart(self, p):
         if self.srv.get("loaded") == p and QMessageBox.question(

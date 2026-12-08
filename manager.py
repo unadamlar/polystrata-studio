@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import struct
 import sys
-import threading
 import time
 import traceback
 import urllib.request
@@ -17,7 +16,7 @@ from pathlib import Path
 
 import psutil
 from PyQt6.QtCore import QProcess, QSettings, Qt, QTimer, QUrl
-from PyQt6.QtGui import QColor, QDesktopServices, QDoubleValidator, QFont, QFontDatabase, QIcon, QIntValidator, QKeySequence, QShortcut, QTextCursor
+from PyQt6.QtGui import QDesktopServices, QDoubleValidator, QFontDatabase, QIcon, QIntValidator, QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QLayout, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout,
@@ -25,7 +24,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QF
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from schema import NOT_SHOWN, SECTIONS, SETUP_FLAGS  # noqa: E402
-from installer import NO_WINDOW, POLY_SETTINGS, WINDOWS, Discover, SetupRun, Welcome, interrupt, start_setup, venv_python  # noqa: E402
+from installer import NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, SetupRun, Welcome, interrupt, start_setup, venv_python  # noqa: E402
 from look import AMBER, GREEN, GREY, RED, Cards, style  # noqa: E402
 
 
@@ -407,14 +406,23 @@ print(json.dumps({"families": fams, "max_tokens": {k: v["max_tokens"] for k, v i
 """
 
 
-@functools.cache
 def vision_tables(term):
+    """Setup's tables, read again when setup.py changes (an update); a failed read is tried again next time."""
     try:
-        out = subprocess.run([sys.executable, "-c", VISION_TABLES], cwd=term, capture_output=True, text=True, timeout=60,
-                             **NO_WINDOW).stdout
-        return json.loads(out)
-    except (OSError, ValueError, subprocess.SubprocessError):
+        key = (term, (Path(term) / "setup.py").stat().st_mtime)
+    except OSError:
         return None
+    if not _vision.get(key):
+        try:
+            out = subprocess.run([sys.executable, "-c", VISION_TABLES], cwd=term, capture_output=True, text=True,
+                                 timeout=60, **NO_WINDOW).stdout
+            _vision[key] = json.loads(out)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+    return _vision[key]
+
+
+_vision = {}
 
 
 def vision_family(c, t):
@@ -859,8 +867,8 @@ class Manager(QWidget):
         self.resize(1440, 900)
         self.cfgs, self.proc, self.loaded, self.loading, self.cur = [], None, None, False, -1
         self.srv, self.started_at = {}, None
-        self.scan_out, self.scanning, self.scanned_for, self.mounts = None, False, None, ""
-        self.updates_out, self.checking = [], False         # updates_out: the background check's result, when done
+        self.scanning, self.scanned_for, self.mounts, self.checking = False, None, "", False
+        self.background = Background()                      # model file search and update check, off the UI thread
         self.waiting = None                                 # a run held back until that check ends
         self.update_result = None                           # (colour, words) of the last update gone wrong, until one succeeds
         mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
@@ -1215,14 +1223,12 @@ class Manager(QWidget):
         if self.scanning:
             return
         self.scanning, self.scanned_for = True, frozenset(p for p, c in self.cfgs if model_missing(c))
-
-        def work():
-            self.scan_out = scan_gguf()             # picked up by poll() on the GUI thread
-        threading.Thread(target=work, daemon=True).start()
+        self.background.run(scan_gguf, self.scan_done)
         self.show_problems()
 
-    def scan_done(self):
-        index, self.scan_out, self.scanning = self.scan_out, None, False
+    def scan_done(self, index):
+        self.scanning = False
+        index = {} if isinstance(index, Exception) else index
         moved = []
         for p, c in self.cfgs:
             if model_missing(c) and (new := pick(Path(model_path(c)).name, index, self.model_folders())):
@@ -1305,14 +1311,15 @@ class Manager(QWidget):
         self.revert_btn.setEnabled(self.dirty())
         self.refilter()
 
-    def save(self):
+    def save(self, offer_restart=True):
+        """Writes the settings on screen to the model's config; False if nothing was written."""
         p, c = self.selected()
         if not c:
-            return
-        if self.rows["cfg:host"].get() == "0.0.0.0" and not self.rows["cfg:api_key"].get() and QMessageBox.question(
-                self, "PolyStrata", "Listen on 0.0.0.0 without an API key: anyone on your network can use the model. "
-                "Save anyway?") != QMessageBox.StandardButton.Yes:
-            return
+            return False
+        if self.rows["cfg:host"].get() in ("0.0.0.0", "::") and not self.rows["cfg:api_key"].get() and QMessageBox.question(
+                self, "PolyStrata", f"Listen on {self.rows['cfg:host'].get()} without an API key: anyone on your network can "
+                "use the model. Save anyway?") != QMessageBox.StandardButton.Yes:
+            return False
         c = json.loads(json.dumps(c))                 # edit a copy: a refused save leaves the loaded config as it was
         try:
             other = shlex.split(self.other.toPlainText())
@@ -1334,7 +1341,7 @@ class Manager(QWidget):
                     target[name] = typed(r.s, v)
         except ValueError as e:
             QMessageBox.warning(self, "PolyStrata", f"Not saved: {e}")
-            return
+            return False
         c["args"] = args + other
         # PolyStrata applies "user_args" over "args" at every start, and setup moves hand edits there: keep it equal to
         # what differs from setup's last write, so it never overrides what was saved here
@@ -1356,7 +1363,9 @@ class Manager(QWidget):
         self.cfgs[self.models.currentRow()] = (p, c)
         self.loaded = self.current_state()
         self.on_change()
-        self.offer_restart(p)
+        if offer_restart:
+            self.offer_restart(p)
+        return True
 
     def offer_restart(self, p):
         if self.srv.get("loaded") == p and QMessageBox.question(
@@ -1412,7 +1421,7 @@ class Manager(QWidget):
             return self.pictures_written(p, c)
         question = f"Turn on pictures for {label_of(p, c)}? This {self.pictures_steps(d, c)}."
         # a compile replaces engine files, so it stops the running model; a download alone doesn't need to
-        if not (self.before_setup(question) if build else
+        if not (self.before_setup(question, after_download=not encoder) if build else
                 QMessageBox.question(self, "PolyStrata", question) == QMessageBox.StandardButton.Yes):
             self.pictures.setChecked(False)
             return
@@ -1425,7 +1434,7 @@ class Manager(QWidget):
         self.pictures_run.fetch(d["repo"], [] if encoder.is_file() else [(d["mmproj"], d["size"], d["sha"])],
                                 encoder.parent, ROOT, ["--update"] if build else None, rev=d["rev"],
                                 # setup's update without its git pull: it compiles the reader a "vision" entry asks for
-                                env={"STRATA_UPDATE_PULLED": "1"})
+                                env={"STRATA_UPDATE_PULLED": "1"}, before=self.stop_server if build else None)
         self.update_buttons()
 
     def pictures_written(self, p, c):
@@ -1462,7 +1471,8 @@ class Manager(QWidget):
             if b == QMessageBox.StandardButton.Cancel:
                 return
             if b == QMessageBox.StandardButton.Save:
-                self.save()
+                if not self.save(offer_restart=False):      # this start is the restart
+                    return
                 p, c = self.selected()
         if self.srv.get("source") == "outside":
             if QMessageBox.question(self, "PolyStrata", f"{self.srv['label']} was started outside this app. "
@@ -1508,7 +1518,11 @@ class Manager(QWidget):
 
     def stop_service(self):
         if SYSTEMD:
-            subprocess.run(["systemctl", "--user", "stop", UNIT], capture_output=True)
+            if service()[0] in ("inactive", "failed"):
+                subprocess.run(["systemctl", "--user", "reset-failed", UNIT], capture_output=True)
+                return
+            stop = subprocess.Popen(["systemctl", "--user", "stop", UNIT], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.wait_for(lambda: stop.poll() is not None, 120)
             subprocess.run(["systemctl", "--user", "reset-failed", UNIT], capture_output=True)
             return
         if alive(rec := started()):
@@ -1520,23 +1534,32 @@ class Manager(QWidget):
         after 30 s is killed, with everything it started."""
         try:
             proc = psutil.Process(pid)
-            tree = [proc, *proc.children(recursive=True)]
+            tree = [proc]
+            tree += proc.children(recursive=True)
             interrupt(pid) if WINDOWS else proc.terminate()
             wait = 30
         except psutil.NoSuchProcess:
             return
         except (OSError, subprocess.SubprocessError, psutil.Error):
             wait = 0
-        self.status.setText("<b>Stopping…</b>")
-        end = time.monotonic() + wait
-        while proc.is_running() and time.monotonic() < end:
-            QApplication.processEvents()
-            time.sleep(0.1)
+        self.wait_for(lambda: not proc.is_running(), wait)
         for q in tree:
             try:
                 q.kill()
             except psutil.Error:
                 pass
+
+    def wait_for(self, done, secs):
+        """Waits up to secs for done() with the window drawn but not clickable, so nothing starts mid-stop."""
+        self.status.setText("<b>Stopping…</b>")
+        self.timer.stop()
+        self.setEnabled(False)
+        end = time.monotonic() + secs
+        while not done() and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.05)
+        self.setEnabled(True)
+        self.timer.start()
 
     def poll(self):
         state, name, when = service()
@@ -1606,10 +1629,6 @@ class Manager(QWidget):
         if source and loaded_c:
             self.show_log(loaded_c.get("log"))
         self.show_memory(int((loaded_c or self.selected()[1] or {}).get("gpu") or 0))
-        if self.scan_out is not None:
-            self.scan_done()
-        if self.updates_out:
-            self.show_updates(self.updates_out.pop())
         self.check_missing()
         self.decorate()
         self.update_buttons()
@@ -1753,8 +1772,8 @@ class Manager(QWidget):
 
         def work():
             n = [count_updates(d) for d in repos()]
-            self.updates_out.append(None if None in n else sum(n))
-        threading.Thread(target=work, daemon=True).start()
+            return None if None in n else sum(n)
+        self.background.run(work, lambda n: self.show_updates(None if isinstance(n, Exception) else n))
 
     def show_update_note(self):
         """When PolyStrata was last checked for updates, and what was found, in words that stay current."""
@@ -1824,7 +1843,6 @@ class Manager(QWidget):
                 (AMBER, f"Updated at {at}, but the engine stays on the older version until a ready-made one is "
                         "released: it still works") if old_engine else None
             self.show_update_note()
-            vision_tables.cache_clear()                 # setup's tables may have changed
             p, _ = self.by_name(restart)
             if p and not failed:
                 self.models.setCurrentRow(next(i for i, (q, _) in enumerate(self.cfgs) if q == p))
@@ -1884,8 +1902,9 @@ class Manager(QWidget):
             if b == QMessageBox.StandardButton.Cancel:
                 e.ignore()
                 return
-            if b == QMessageBox.StandardButton.Save:
-                self.save()
+            if b == QMessageBox.StandardButton.Save and not self.save():
+                e.ignore()
+                return
         st = QSettings("polystrata", "manager")
         st.setValue("geometry", self.saveGeometry())
         st.setValue("split", self.split.saveState())

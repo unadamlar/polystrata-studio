@@ -1,6 +1,6 @@
 # PolyStrata Studio
 
-A desktop app for [PolyStrata](https://github.com/simplexai-labs/PolyStrata), in the spirit of LM Studio. It can:
+An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/PolyStrata), in the spirit of LM Studio. It is not made or supported by PolyStrata's authors: report problems with the app here, not to PolyStrata. It can:
 
 - install PolyStrata on a machine that doesn't have it yet;
 - download the models that fit the machine;

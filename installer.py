@@ -285,18 +285,19 @@ def download(repo, files, folder, emit, stopped, rev="main"):
             continue
         part = dest.with_name(dest.name + ".part")
         have = part.stat().st_size if part.exists() else 0
-        req = urllib.request.Request(f"{HF}/{repo}/resolve/{rev}/{urllib.parse.quote(path)}",
-                                     headers={"User-Agent": "polystrata-studio", **({"Range": f"bytes={have}-"} if have else {})})
-        with urllib.request.urlopen(req, timeout=60) as r, open(part, "ab" if r.status == 206 else "wb") as out:
-            have = have if r.status == 206 else 0
-            while chunk := r.read(1 << 20):
-                if stopped():
-                    raise InterruptedError("stopped")
-                out.write(chunk)
-                have += len(chunk)
-                if time.time() - last > 0.5:
-                    last = time.time()
-                    emit({"event": "progress", "label": label, "done_bytes": done + have, "total_bytes": total})
+        if not size or have < size:                     # else it all arrived before its check was cut short
+            req = urllib.request.Request(f"{HF}/{repo}/resolve/{rev}/{urllib.parse.quote(path)}",
+                                         headers={"User-Agent": "polystrata-studio", **({"Range": f"bytes={have}-"} if have else {})})
+            with urllib.request.urlopen(req, timeout=60) as r, open(part, "ab" if r.status == 206 else "wb") as out:
+                have = have if r.status == 206 else 0
+                while chunk := r.read(1 << 20):
+                    if stopped():
+                        raise InterruptedError("stopped")
+                    out.write(chunk)
+                    have += len(chunk)
+                    if time.time() - last > 0.5:
+                        last = time.time()
+                        emit({"event": "progress", "label": label, "done_bytes": done + have, "total_bytes": total})
         if sha:
             emit({"event": "ok", "message": f"Checking {dest.name}…"})
             h = hashlib.sha256()
@@ -306,7 +307,7 @@ def download(repo, files, folder, emit, stopped, rev="main"):
             if h.hexdigest() != sha:
                 part.unlink()
                 raise ValueError(f"{dest.name} arrived damaged (its checksum is wrong). Download it again.")
-        part.rename(dest)
+        part.replace(dest)                              # over a wrong-sized copy: Windows' rename refuses that
         done += size
 
 
@@ -392,9 +393,10 @@ class SetupRun(QWidget):
         if wait and self.proc:
             self.proc.waitForFinished(15000)
 
-    def fetch(self, repo, files, folder, root, args, rev="main", env=None):
-        """Downloads files from a Hugging Face repo first, then runs setup with args (None: no setup)."""
-        self.result, self.fetching, self.stopping = None, True, False
+    def fetch(self, repo, files, folder, root, args, rev="main", env=None, before=None):
+        """Downloads files from a Hugging Face repo first, then runs setup with args (None: no setup). before() runs
+        between the two (stopping the model, which keeps running during the download)."""
+        self.result, self.fetching, self.stopping, self.before = None, True, False, before
         self.step.setText("Downloading from Hugging Face…")
         self.detail.setText("")
         self.bar.setRange(0, 0)
@@ -416,6 +418,8 @@ class SetupRun(QWidget):
             return self.ended(1, None)
         if result[1] is None:
             return self.ended(0, None)
+        if self.before:
+            self.before()
         self.start(*result)
 
     def start(self, root, args, env=None):
@@ -1058,11 +1062,11 @@ class Discover(QWidget):
         setup (--custom-gguf), which matches it to a PolyStrata model by its header."""
         repo = s["community"]["id"]
         if not self.host.before_setup(f"Download {repo} {s['model']} ({s['download_gb']:.0f} GB) from Hugging Face "
-                                      f"and install it? PolyStrata's authors haven't tested this upload."):
+                                      f"and install it? PolyStrata's authors haven't tested this upload.", after_download=True):
             return
         folder = (self.target or data_dir(self.host.root())) / "community" / repo.replace("/", "--") / Path(s["variant"]).name
         args = ["--yes", "--no-start", "--custom-gguf", str(folder)] + (["--data-dir", str(self.target)] if self.target else [])
-        self.run.fetch(repo, s["files"], folder, self.host.root(), args)
+        self.run.fetch(repo, s["files"], folder, self.host.root(), args, before=self.host.stop_server)
         self.update_where()
 
     def ended(self, code, config):

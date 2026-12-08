@@ -418,7 +418,7 @@ def vision_tables(term):
 
 
 def vision_family(c, t):
-    """The setup family whose picture encoder fits this model: the one whose files it is, else the only one of its
+    """The setup family whose picture encoder fits this model: the one whose files it is, else setup's first one of its
     architecture (a fine-tune of it). None where Studio leaves pictures to setup: other engines, AMD, Mac."""
     m, eng = model_path(c), Path(str(c.get("exe"))).parent
     try:
@@ -429,8 +429,8 @@ def vision_family(c, t):
         return None
     fams = t["families"]
     own = [f for f, d in fams.items() if Path(m).name in d["files"]]
-    same = {(d["repo"], d["mmproj"]): f for f, d in fams.items() if d["arch"] and d["arch"] == c.get("arch")}
-    return own[0] if own else next(iter(same.values())) if len(same) == 1 else None
+    same = [f for f, d in fams.items() if d["arch"] and d["arch"] == c.get("arch")]
+    return (own or same or [None])[0]
 
 
 def vision_exe(c):

@@ -537,7 +537,7 @@ def lan_address():
 
 class Row(QFrame):
     """One setting: name, control, reset; the explanation, default and recommendation fold out below it.
-    Highlighted when it differs from the default."""
+    Highlighted when it differs from the default; a "Use recommended" button shows when it differs from that."""
 
     def __init__(self, s, on_change, ctx):
         super().__init__(objectName="row")
@@ -583,11 +583,14 @@ class Row(QFrame):
         self.reset_btn.setSizePolicy(keep)
         self.info = QToolButton(text="›", objectName="info", checkable=True, toolTip="Explanation")
         self.info.toggled.connect(self.fold)
+        self.rec_btn = QPushButton("Use recommended", objectName="userec")
+        self.rec_btn.clicked.connect(self.use_recommended)
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(6)
         top.addWidget(self.info)
         top.addWidget(self.title, 1)
+        top.addWidget(self.rec_btn)
         top.addWidget(self.w, 0, Qt.AlignmentFlag.AlignRight)
         top.addWidget(self.reset_btn)
 
@@ -598,14 +601,8 @@ class Row(QFrame):
         self.flag_lbl = QLabel(s.key if s.key.startswith("--") else s.key.replace("cfg:", "config: ")
                                .replace("sampling:", "sampling: "), objectName="flag")
         self.help_lbl, self.rec_lbl = QLabel(objectName="help", wordWrap=True), QLabel(objectName="rec", wordWrap=True)
-        self.rec_btn = QPushButton("Use recommended", objectName="small")
-        self.rec_btn.clicked.connect(self.use_recommended)
-        rec_line = QHBoxLayout()
-        rec_line.addWidget(self.rec_lbl, 1)
-        rec_line.addWidget(self.rec_btn, 0, Qt.AlignmentFlag.AlignTop)
-        for wdg in (self.flag_lbl, self.help_lbl):
+        for wdg in (self.flag_lbl, self.help_lbl, self.rec_lbl):
             d.addWidget(wdg)
-        d.addLayout(rec_line)
         self.details.hide()
 
         outer = QVBoxLayout(self)
@@ -654,6 +651,7 @@ class Row(QFrame):
         tip = f"<p><b>{s.label}</b></p><p>{help_text}</p>" + (f"<p>Recommended: {self.t['rec']}</p>" if self.t["rec"] else "")
         self.title.setToolTip(tip)
         self.w.setToolTip(tip)
+        self.rec_btn.setToolTip(f"Recommended: {self.t['rec']}")
         self.set(keep)
         self.changed()
 
@@ -701,6 +699,9 @@ class Row(QFrame):
     def is_changed(self):
         return self.get() is not None
 
+    def off_rec(self):
+        return self.fits and bool(self.t["rec_value"]) and self.get() != self.recommended()
+
     def changed(self):
         on = self.is_changed()
         for w in (self, self.title):
@@ -708,7 +709,7 @@ class Row(QFrame):
             w.style().unpolish(w)
             w.style().polish(w)
         self.reset_btn.setVisible(on)
-        self.rec_btn.setVisible(bool(self.t["rec_value"]) and self.get() != self.recommended())
+        self.rec_btn.setVisible(self.off_rec())
         self.on_change()
 
     def matches(self, text):
@@ -736,10 +737,10 @@ class Section(QWidget):
         lay.addLayout(head)
         for r in self.rows:
             lay.addWidget(r)
-        self.last = ("", False, False, True)
+        self.last = ("", False, False, False, True)
 
-    def filter(self, text, advanced, only_changed, engine=True):
-        self.last = (text, advanced, only_changed, engine)
+    def filter(self, text, advanced, only_changed, only_off_rec, engine=True):
+        self.last = (text, advanced, only_changed, only_off_rec, engine)
         n = sum(r.is_changed() for r in self.rows)
         open_ = self.head.isChecked()
         self.head.setArrowType(Qt.ArrowType.DownArrow if open_ else Qt.ArrowType.RightArrow)
@@ -748,8 +749,10 @@ class Section(QWidget):
         self.badge.setVisible(bool(n))
         shown = 0
         for r in self.rows:
-            vis = (r.fits or r.is_changed()) and r.matches(text) and (advanced or not r.s.advanced or r.is_changed() or bool(text)) \
-                and (not only_changed or r.is_changed()) and (engine or not r.s.key.startswith("--"))
+            vis = (r.fits or r.is_changed()) and r.matches(text) \
+                and (advanced or not r.s.advanced or r.is_changed() or r.off_rec() or bool(text)) \
+                and (not only_changed or r.is_changed()) and (not only_off_rec or r.off_rec()) \
+                and (engine or not r.s.key.startswith("--"))
             r.setVisible(open_ and vis)
             shown += vis
         self.setVisible(shown > 0)
@@ -902,12 +905,13 @@ class Manager(QWidget):
         self.search = QLineEdit(placeholderText="Search settings…  (Ctrl+F)", clearButtonEnabled=True)
         self.advanced = QCheckBox("Advanced")
         self.only_changed = QCheckBox("Changed")
+        self.only_off_rec = QCheckBox("Not recommended")
         self.describe = QCheckBox("Descriptions")
-        for w in (self.search, self.advanced, self.only_changed):
+        for w in (self.search, self.advanced, self.only_changed, self.only_off_rec):
             (w.textChanged if w is self.search else w.toggled).connect(self.refilter)
         self.describe.toggled.connect(lambda on: [r.info.setChecked(on) for r in self.rows.values()])
         toggles = QHBoxLayout()
-        for w in (self.advanced, self.only_changed, self.describe):
+        for w in (self.advanced, self.only_changed, self.only_off_rec, self.describe):
             toggles.addWidget(w)
         toggles.addStretch()
         self.summary = QLabel(objectName="muted")
@@ -1175,7 +1179,7 @@ class Manager(QWidget):
     def refilter(self):
         for sec in self.sections:
             sec.filter(self.search.text(), self.advanced.isChecked(), self.only_changed.isChecked(),
-                       poly(self.selected()[1]))
+                       self.only_off_rec.isChecked(), poly(self.selected()[1]))
         self.no_match.setVisible(bool(self.cfgs) and not any(sec.isVisibleTo(self.settings_w) for sec in self.sections))
 
     def on_change(self):
@@ -1187,8 +1191,11 @@ class Manager(QWidget):
             self.revert_btn.setEnabled(False)
             return
         n = sum(r.is_changed() for r in self.rows.values())
+        engine = poly(self.selected()[1])
+        m = sum(r.off_rec() and (engine or not k.startswith("--")) for k, r in self.rows.items())
         self.summary.setText(f"<b>{n}</b> setting{'s' if n != 1 else ''} differ from PolyStrata's defaults "
-                             "(highlighted)." + ("  <b>Unsaved changes.</b>" if self.dirty() else ""))
+                             "(highlighted)." + (f"  <b>{m}</b> differ{'s' if m == 1 else ''} from the recommendation." if m else "")
+                             + ("  <b>Unsaved changes.</b>" if self.dirty() else ""))
         self.save_btn.setEnabled(self.dirty())
         self.revert_btn.setEnabled(self.dirty())
         self.refilter()

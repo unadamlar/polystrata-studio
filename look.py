@@ -71,6 +71,9 @@ QPushButton#nav:hover { background: #1f1f27; color: #f2f2f5; }
 QPushButton#nav:checked { background: rgba(124, 108, 246, 40); color: #ffffff; border-left: 3px solid ACCENT;
     padding-left: 7px; }
 QPushButton#small { padding: 3px 10px; font-size: 8pt; border-radius: 7px; }
+QPushButton#userec { background: transparent; border: 1px solid rgba(110, 231, 168, 70); color: #6ee7a8;
+    padding: 2px 8px; font-size: 7.5pt; border-radius: 9px; }
+QPushButton#userec:hover { background: rgba(110, 231, 168, 30); }
 QPushButton#linkbtn { background: transparent; border: 1px solid #2f2b52; color: #b3aaff; padding: 3px 10px;
     font-size: 8pt; border-radius: 10px; }
 QPushButton#linkbtn:hover { background: rgba(124, 108, 246, 30); border-color: ACCENT; }

@@ -585,8 +585,12 @@ def count_updates(d):
     return int(n) if n.isdigit() else None
 
 
-def git_head(d):
-    return subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], capture_output=True, text=True, **NO_WINDOW).stdout
+def studio_code():
+    """This app's own files as they are on disk: when they differ from the ones it started with, it runs old code."""
+    return {p.name: p.stat().st_mtime_ns for p in STUDIO.glob("*.py")}
+
+
+STUDIO_CODE = studio_code()
 
 
 def lan_address():
@@ -1063,7 +1067,7 @@ class Manager(QWidget):
         root.addWidget(side)
         root.addWidget(self.pages, 1)
 
-        QShortcut(QKeySequence.StandardKey.Save, self, activated=lambda: self.dirty() and self.save())
+        QShortcut(QKeySequence.StandardKey.Save, self, activated=lambda: self.save_btn.isEnabled() and self.save())
         QShortcut(QKeySequence.StandardKey.Find, self, activated=lambda: (self.discover.search if self.pages.currentIndex() else self.search).setFocus())
         for keys in (QKeySequence.StandardKey.Back, QKeySequence(Qt.Key.Key_Escape)):
             QShortcut(keys, self, activated=lambda: self.pages.setCurrentIndex(0))
@@ -1098,7 +1102,8 @@ class Manager(QWidget):
 
     # ---- models and settings
     def refresh_models(self):
-        keep = self.selected()[0]
+        """Reloads every config from disk; unsaved edits of the selected model stay on screen, on top of what's there now."""
+        keep, edits = self.selected()[0], self.edits()
         self.cfgs = configs()
         self.notice.hide()
         self.models.blockSignals(True)
@@ -1112,6 +1117,12 @@ class Manager(QWidget):
         self.loaded = None
         if self.cfgs:
             self.models.setCurrentRow(names.index(keep) if keep in names else 0)  # emits select_model
+        if edits and self.selected()[0] == keep:
+            rows, other = edits
+            for k, v in rows.items():
+                self.rows[k].set(v)
+            if other is not None:
+                self.other.setPlainText(other)
         self.empty.setVisible(not self.cfgs)
         self.scroll.setVisible(bool(self.cfgs))
         self.decorate()
@@ -1129,6 +1140,17 @@ class Manager(QWidget):
 
     def dirty(self):
         return self.loaded is not None and self.current_state() != self.loaded
+
+    def edits(self):
+        """({setting: value}, other flags' text or None) changed on screen since the model was loaded, or None."""
+        if not self.dirty():
+            return None
+        rows, other = self.current_state()
+        return ({k: v for k, v in rows.items() if self.loaded[0][k] != v},
+                self.other.toPlainText() if other != self.loaded[1] else None)
+
+    def busy(self):
+        return self.proc is not None or self.discover.run.running() or self.pictures_run.running()
 
     def select_model(self, row, force=False):
         if not force and row != self.cur and self.dirty() and QMessageBox.question(
@@ -1266,7 +1288,7 @@ class Manager(QWidget):
         self.no_match.setVisible(bool(self.cfgs) and not any(sec.isVisibleTo(self.settings_w) for sec in self.sections))
 
     def on_change(self):
-        if self.loading or not hasattr(self, "sections"):
+        if self.loading or not hasattr(self, "discover"):
             return
         if not self.selected()[1]:
             self.summary.setText("")
@@ -1279,7 +1301,7 @@ class Manager(QWidget):
         self.summary.setText(f"<b>{n}</b> setting{'s' if n != 1 else ''} differ from PolyStrata's defaults "
                              "(highlighted)." + (f"  <b>{m}</b> differ{'s' if m == 1 else ''} from the recommendation." if m else "")
                              + ("  <b>Unsaved changes.</b>" if self.dirty() else ""))
-        self.save_btn.setEnabled(self.dirty())
+        self.save_btn.setEnabled(self.dirty() and not self.busy())
         self.revert_btn.setEnabled(self.dirty())
         self.refilter()
 
@@ -1608,7 +1630,7 @@ class Manager(QWidget):
 
     def update_buttons(self):
         p, c = self.selected()
-        busy = self.proc is not None or self.discover.run.running() or self.pictures_run.running()
+        busy = self.busy()
         src, loaded = self.srv.get("source"), self.srv.get("loaded")
         self.start_btn.setText("Start" if not src else "Restart" if p == loaded else "Switch to this model")
         self.start_btn.setEnabled(bool(c) and not problems(c) and not busy)
@@ -1619,6 +1641,8 @@ class Manager(QWidget):
             b.setEnabled(not busy)
         self.remove_btn.setEnabled(bool(c) and not busy)
         self.pictures.setEnabled(not busy)
+        self.save_btn.setEnabled(self.dirty() and not busy)       # setup may be writing the same config
+        self.save_btn.setToolTip("Saving waits until the download or update is done" if busy else "")
 
     def show_log(self, path):
         try:
@@ -1672,22 +1696,23 @@ class Manager(QWidget):
             self.refresh_models()
         self.update_buttons()
 
-    def before_setup(self, question=None):
-        """Asks (always when there's a question) and stops the running model: setup may replace its engine files."""
-        warn = []
-        if self.srv.get("source"):
-            warn.append(f"This stops {self.srv['label']} first.")
-        if self.dirty():
-            warn.append("Your unsaved settings are discarded.")
+    def before_setup(self, question=None, after_download=False):
+        """Asks (always when there's a question) and stops the running model: setup may replace its engine files.
+        after_download: the caller stops it with stop_server once its download is done, so it runs meanwhile."""
+        warn = [f"This stops {self.srv['label']} {'when the download is done' if after_download else 'first'}."] \
+            if self.srv.get("source") else []
         if (question or warn) and QMessageBox.question(self, "PolyStrata", " ".join([question or "Continue?", *warn])) \
                 != QMessageBox.StandardButton.Yes:
             return False
+        if not after_download:
+            self.stop_server()
+        return True
+
+    def stop_server(self):
         if self.srv.get("source") == "outside":
             self.stop_pid(self.srv["pid"])
         elif self.srv.get("source"):
             self.stop_service()
-        self.loaded = None                              # the refresh afterwards reloads from disk
-        return True
 
     def setup(self, args, title):
         if self.before_setup():
@@ -1782,26 +1807,34 @@ class Manager(QWidget):
                  "Check for updates", refresh=False)
 
     def update(self):
+        running = self.srv.get("loaded")                # the update stops it; it starts again on the new engine
         if self.before_setup():
-            self.run("setup", ["--update"], "Update PolyStrata", then=self.update_studio)
+            self.run("setup", ["--update"], "Update PolyStrata",
+                     then=lambda code: self.update_studio(code, running and running.name))
 
-    def update_studio(self, setup_code):
-        """After PolyStrata's update: pulls this app's own clone, and offers a restart when that changed it."""
+    def update_studio(self, setup_code, restart=None):
+        """After PolyStrata's update: pulls this app's own clone, starts the model the update stopped, and offers a
+        restart when this app's files are not the ones it runs."""
         old_engine = "strata-poly was NOT updated" in self.setup_log.toPlainText()   # no release of this source yet
 
         def after(code):
             at = time.strftime("%H:%M")
-            self.update_result = (RED, f"Update failed at {at}: the log says why") if code or setup_code else \
+            failed = code or setup_code
+            self.update_result = (RED, f"Update failed at {at}: the log says why") if failed else \
                 (AMBER, f"Updated at {at}, but the engine stays on the older version until a ready-made one is "
                         "released: it still works") if old_engine else None
             self.show_update_note()
-            if STUDIO in repos() and not code and git_head(STUDIO) != head and QMessageBox.question(
+            vision_tables.cache_clear()                 # setup's tables may have changed
+            p, _ = self.by_name(restart)
+            if p and not failed:
+                self.models.setCurrentRow(next(i for i, (q, _) in enumerate(self.cfgs) if q == p))
+                self.start()
+            if studio_code() != STUDIO_CODE and QMessageBox.question(
                     self, "PolyStrata", "PolyStrata Studio was updated. Restart it now?") == QMessageBox.StandardButton.Yes:
                 if self.close():
                     QProcess.startDetached(sys.executable, sys.orig_argv[1:])
         if STUDIO not in repos():
             return after(0)
-        head = git_head(STUDIO)
         self.run("git", ["-C", str(STUDIO), "pull", "--ff-only"], "Update PolyStrata Studio", refresh=False, then=after,
                  append=True)
 
@@ -1823,16 +1856,12 @@ class Manager(QWidget):
                 != QMessageBox.StandardButton.Yes:
             return
         if self.srv.get("loaded") == p:
-            if self.srv.get("source") == "outside":
-                self.stop_pid(self.srv["pid"])
-            else:
-                self.stop_service()
+            self.stop_server()
         dest = TERM / "removed-configs"
         dest.mkdir(exist_ok=True)
         for f in (p, *(TERM / f"run-{p.stem.removeprefix('strata-')}.{x}" for x in ("sh", "bat"))):
             if f.exists():
                 f.replace(dest / f.name)
-        self.loaded = None
         self.refresh_models()
 
     def mousePressEvent(self, e):                       # the mouse's back button

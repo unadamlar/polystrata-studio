@@ -857,6 +857,7 @@ class Manager(QWidget):
         self.srv, self.started_at = {}, None
         self.scan_out, self.scanning, self.scanned_for, self.mounts = None, False, None, ""
         self.updates_out, self.checking = [], False         # updates_out: the background check's result, when done
+        self.waiting = None                                 # a run held back until that check ends
         mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
 
         # left sidebar: models, run controls, PolyStrata maintenance
@@ -1635,6 +1636,11 @@ class Manager(QWidget):
         output of the run before."""
         if self.proc:
             return
+        if self.checking:                               # its git fetch would race this run's git: "Cannot fast-forward to multiple branches"
+            self.waiting = lambda: self.run(program, args, title, refresh, then, append)
+            self.setup_log.appendPlainText("\nWaiting for the update check to finish ...") if append else self.setup_log.setPlainText("Waiting for the update check to finish ...")
+            self.tabs.setCurrentWidget(self.setup_log)
+            return
         line = f"$ {program} {' '.join(args)}\n"
         self.setup_log.appendPlainText("\n" + line) if append else self.setup_log.setPlainText(line)
         self.tabs.setCurrentWidget(self.setup_log)
@@ -1739,6 +1745,9 @@ class Manager(QWidget):
 
     def show_updates(self, n):
         self.checking = False
+        if self.waiting:
+            self.waiting, run = None, self.waiting
+            run()
         self.update_state = (n, time.time())
         self.show_update_note()
         when = time.strftime("%H:%M")

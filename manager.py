@@ -700,7 +700,7 @@ class Row(QFrame):
 
     def apply(self, ctx):
         """Fill in the texts that depend on the machine and the model (schema fields may be functions of ctx)."""
-        s, keep = self.s, self.get() if self.t else None
+        s = self.s
         self.t = {k: (v(ctx) if callable(v) else v) for k, v in
                   (("default", s.default), ("help", s.help), ("rec", s.rec), ("rec_value", s.rec_value), ("lo", s.lo),
                    ("hi", s.hi))}
@@ -731,7 +731,7 @@ class Row(QFrame):
         self.title.setToolTip(tip)
         self.w.setToolTip(tip)
         self.rec_btn.setToolTip(f"Recommended: {self.t['rec']}")
-        self.set(keep)
+        self.set(None)          # the caller sets the model's own value: the last model's must not linger in the list
         self.changed()
 
     def get(self):

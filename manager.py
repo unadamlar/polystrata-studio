@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 import psutil
-from PyQt6.QtCore import QProcess, QSettings, Qt, QTimer, QUrl
+from PyQt6.QtCore import QProcess, QSettings, QStandardPaths, Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QDoubleValidator, QFontDatabase, QIcon, QIntValidator, QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QLayout, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
@@ -60,7 +60,9 @@ def set_root(d):
 UNIT = os.environ.get("POLYSTRATA_UNIT", "polystrata")     # the systemd user service models run as
 SYSTEMD = bool(shutil.which("systemd-run"))         # else (Windows, Mac) the server is a background process
 ALL = {s.key: s for _, ss in SECTIONS for s in ss}
+PRESET_SKIP = {"cfg:aliases"}      # names of one model, not settings to carry to another
 CONTROL_W = 210        # width of every setting's control, so they line up in one column
+PRESETS = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericConfigLocation)) / "polystrata" / "presets"
 
 
 # ---- config files
@@ -1007,7 +1009,7 @@ class Manager(QWidget):
         for w in (self.advanced, self.only_changed, self.only_off_rec, self.describe):
             toggles.addWidget(w)
         toggles.addStretch()
-        self.summary = QLabel(objectName="muted")
+        self.summary = QLabel(objectName="muted", wordWrap=True)
         self.sections = [Section(t, ss, self.on_change, context(None)) for t, ss in SECTIONS]
         self.rows = {r.s.key: r for sec in self.sections for r in sec.rows}
         body = QVBoxLayout()
@@ -1047,8 +1049,13 @@ class Manager(QWidget):
         self.save_btn, self.revert_btn = QPushButton("Save", objectName="primary"), QPushButton("Revert")
         self.save_btn.clicked.connect(self.save)
         self.revert_btn.clicked.connect(lambda: self.select_model(self.models.currentRow(), force=True))
+        self.preset_btns = QPushButton("Save as preset…"), QPushButton("Load preset…")
+        self.preset_btns[0].clicked.connect(self.save_preset)
+        self.preset_btns[1].clicked.connect(self.load_preset)
         foot = QHBoxLayout()
         foot.addWidget(self.summary, 1)
+        for b in self.preset_btns:
+            foot.addWidget(b)
         foot.addWidget(self.revert_btn)
         foot.addWidget(self.save_btn)
         panel, panel_lay = card("panel", QLabel("SETTINGS", objectName="caption"), self.model_file, self.pictures_box,
@@ -1300,7 +1307,11 @@ class Manager(QWidget):
             self.summary.setText("")
             self.save_btn.setEnabled(False)
             self.revert_btn.setEnabled(False)
+            for b in self.preset_btns:
+                b.setEnabled(False)
             return
+        for b in self.preset_btns:
+            b.setEnabled(True)
         n = sum(r.is_changed() for r in self.rows.values())
         engine = poly(self.selected()[1])
         m = sum(r.off_rec() and (engine or not k.startswith("--")) for k, r in self.rows.items())
@@ -1366,6 +1377,52 @@ class Manager(QWidget):
         if offer_restart:
             self.offer_restart(p)
         return True
+
+    def save_preset(self):
+        """Writes the settings on screen that differ from the defaults to a JSON file, to load into any model."""
+        PRESETS.mkdir(parents=True, exist_ok=True)
+        path, _ = QFileDialog.getSaveFileName(self, "Save settings as preset", str(PRESETS / "my-settings.json"), "Preset (*.json)")
+        if not path:
+            return
+        path = Path(path).with_suffix(".json")
+        preset = {"settings": {k: v for k, r in self.rows.items() if k not in PRESET_SKIP and (v := r.get()) is not None}}
+        if poly(self.selected()[1]) and self.other.toPlainText().strip():
+            preset["other_flags"] = self.other.toPlainText().strip()
+        path.write_text(json.dumps(preset, indent=1) + "\n")
+        self.summary.setText(f"Saved preset {path.name}.")
+
+    def load_preset(self):
+        """Puts a preset's settings on screen, every other setting back to its default; Save writes them to the model."""
+        PRESETS.mkdir(parents=True, exist_ok=True)
+        path, _ = QFileDialog.getOpenFileName(self, "Load preset", str(PRESETS), "Preset (*.json)")
+        if not path:
+            return
+        try:
+            preset = json.loads(Path(path).read_text())
+            vals = preset["settings"]
+            assert isinstance(vals, dict)
+        except (OSError, ValueError, KeyError, TypeError, AssertionError):
+            QMessageBox.warning(self, "PolyStrata", f"{Path(path).name} isn't a preset: it needs a \"settings\" list.")
+            return
+        skipped = [k for k in vals if k not in self.rows or k in PRESET_SKIP]
+        for k, r in self.rows.items():
+            if k in PRESET_SKIP:
+                continue
+            v = vals.get(k)
+            if isinstance(v, bool) and r.s.kind not in ("flag", "noflag"):
+                v = "on" if v else "off"
+            elif v is not None and not isinstance(v, bool):
+                v = str(v)
+            if v is not None and (not r.fits or r.s.kind == "choice" and r.w.findText(v) < 0):
+                skipped.append(k)                       # not for this model: its lists don't offer it
+                v = None
+            r.set(v)
+        if poly(self.selected()[1]):
+            self.other.setPlainText(str(preset.get("other_flags") or ""))
+        if skipped:
+            QMessageBox.information(self, "PolyStrata", "Loaded. Not for this model, so left at the default:\n"
+                                    + "\n".join(ALL[k].label if k in ALL else k for k in skipped))
+        self.on_change()
 
     def offer_restart(self, p):
         if self.srv.get("loaded") == p and QMessageBox.question(

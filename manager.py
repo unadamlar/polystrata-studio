@@ -975,7 +975,7 @@ class Manager(QWidget):
         self.pictures_run = SetupRun(self.setup_log)
         self.pictures_run.hide()
         self.pictures_run.finished.connect(self.pictures_done)
-        self.pictures_undo = []                         # configs given a "vision" entry the running download/compile must back
+        self.pictures_undo = None                       # the config given a "vision" entry the running download/compile must back
         self.pictures_box = QWidget()
         pic_lay = QVBoxLayout(self.pictures_box)
         pic_lay.setContentsMargins(0, 4, 0, 4)
@@ -1355,10 +1355,11 @@ class Manager(QWidget):
                     "Open chat or any app that talks to this model.")
         elif off and Path(off.get("exe", "")).is_file() and Path(off.get("mmproj", "")).is_file():
             note = "Off. Turning it on takes effect at the model's next start."
+        elif steps := self.pictures_steps(d, c):
+            note = (f"Off. Turning it on {steps}. That happens once: after it, turning pictures on is instant for "
+                    "every model of this kind.")
         else:
-            n = sum(vision_family(k, t) == fam and not k.get("vision") for _, k in self.cfgs)
-            note = (f"Off. Turning it on {self.pictures_steps(d, c) or 'adds it'}, once"
-                    + (", for both models of this kind." if n == 2 else f", for all {n} models of this kind." if n > 2 else "."))
+            note = "Off."
         self.pictures_note.setText(note)
 
     def pictures_steps(self, d, c):
@@ -1379,22 +1380,23 @@ class Manager(QWidget):
         if off and Path(off.get("exe", "")).is_file() and Path(off.get("mmproj", "")).is_file():
             c["vision"] = c.pop("vision_off")
             return self.pictures_written(p, c)
-        # the first time: every model of this family that hasn't had it gets it, from one download and one compile
         d = t["families"][fam]
-        targets = [(q, k) for q, k in self.cfgs if vision_family(k, t) == fam and (q == p or not k.get("vision"))]
-        encoder, build, steps = find_encoder(d, self.cfgs), not vision_exe(c).is_file(), self.pictures_steps(d, c)
-        question = f"Turn on pictures for {', '.join(label_of(q, k) for q, k in targets)}?" + (f" This {steps}." if steps else "")
+        encoder, build = find_encoder(d, self.cfgs), not vision_exe(c).is_file()
+        if encoder and not build:                       # another model of this family fetched the files
+            c.pop("vision_off", None)
+            c["vision"] = vision_section(c, encoder, t)
+            return self.pictures_written(p, c)
+        question = f"Turn on pictures for {label_of(p, c)}? This {self.pictures_steps(d, c)}."
         # a compile replaces engine files, so it stops the running model; a download alone doesn't need to
         if not (self.before_setup(question) if build else
                 QMessageBox.question(self, "PolyStrata", question) == QMessageBox.StandardButton.Yes):
             self.pictures.setChecked(False)
             return
         encoder = encoder or Path(model_path(c)).with_name(d["mmproj"])
-        for q, k in targets:
-            k.pop("vision_off", None)
-            k["vision"] = vision_section(k, encoder, t)
-            write_config(q, k)
-        self.pictures_undo = [q for q, _ in targets]
+        c.pop("vision_off", None)
+        c["vision"] = vision_section(c, encoder, t)
+        write_config(p, c)
+        self.pictures_undo = p
         self.pictures_note.setText("")
         self.pictures_run.fetch(d["repo"], [] if encoder.is_file() else [(d["mmproj"], d["size"], d["sha"])],
                                 encoder.parent, ROOT, ["--update"] if build else None, rev=d["rev"],
@@ -1408,16 +1410,14 @@ class Manager(QWidget):
         self.offer_restart(p)
 
     def pictures_done(self, code, _config):
-        """Takes the "vision" entries back out when the download or compile didn't give the files they name."""
-        undo, self.pictures_undo = self.pictures_undo, []
-        broken = []
-        for q in undo:
-            k = json.loads(q.read_text())
-            v = k.get("vision") or {}
-            if code or not (Path(v.get("exe", "")).is_file() and Path(v.get("mmproj", "")).is_file()):
-                k.pop("vision", None)
-                write_config(q, k)
-                broken.append(q)
+        """Takes the "vision" entry back out when the download or compile didn't give the files it names."""
+        q, self.pictures_undo = self.pictures_undo, None
+        k = json.loads(q.read_text())
+        v = k.get("vision") or {}
+        broken = code or not (Path(v.get("exe", "")).is_file() and Path(v.get("mmproj", "")).is_file())
+        if broken:
+            k.pop("vision", None)
+            write_config(q, k)
         if broken and not code:
             QMessageBox.warning(self, "PolyStrata", "Setup finished but didn't make the picture reader, so pictures "
                                 "stay off. The setup output tab has the details.")

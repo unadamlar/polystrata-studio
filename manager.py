@@ -858,7 +858,7 @@ class Manager(QWidget):
         self.scan_out, self.scanning, self.scanned_for, self.mounts = None, False, None, ""
         self.updates_out, self.checking = [], False         # updates_out: the background check's result, when done
         self.waiting = None                                 # a run held back until that check ends
-        self.update_failed = None                           # when the last update failed, until one succeeds
+        self.update_result = None                           # (colour, words) of the last update gone wrong, until one succeeds
         mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
 
         # left sidebar: models, run controls, PolyStrata maintenance
@@ -1741,8 +1741,8 @@ class Manager(QWidget):
         ago = "just now" if mins < 1 else f"{mins} min ago" if mins < 60 else f"at {time.strftime('%H:%M', time.localtime(at))}"
         found = "Couldn't reach GitHub" if n is None else "Up to date" if not n else f"{n} update{'s' * (n != 1)} waiting"
         text = f"{found} · {'tried' if n is None else 'checked'} {ago}"
-        if self.update_failed:
-            text = f"<span style='color:{RED}'>Update failed at {self.update_failed}: the log says why</span><br>{text}"
+        if self.update_result:
+            text = f"<span style='color:{self.update_result[0]}'>{self.update_result[1]}</span><br>{text}"
         if self.update_note.text() != text:
             self.update_note.setText(text)
 
@@ -1787,8 +1787,13 @@ class Manager(QWidget):
 
     def update_studio(self, setup_code):
         """After PolyStrata's update: pulls this app's own clone, and offers a restart when that changed it."""
+        old_engine = "strata-poly was NOT updated" in self.setup_log.toPlainText()   # no release of this source yet
+
         def after(code):
-            self.update_failed = time.strftime("%H:%M") if code or setup_code else None
+            at = time.strftime("%H:%M")
+            self.update_result = (RED, f"Update failed at {at}: the log says why") if code or setup_code else \
+                (AMBER, f"Updated at {at}, but the engine stays on the older version until a ready-made one is "
+                        "released: it still works") if old_engine else None
             self.show_update_note()
             if STUDIO in repos() and not code and git_head(STUDIO) != head and QMessageBox.question(
                     self, "PolyStrata", "PolyStrata Studio was updated. Restart it now?") == QMessageBox.StandardButton.Yes:

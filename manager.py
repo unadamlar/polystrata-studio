@@ -540,19 +540,28 @@ def alive(rec):
 
 
 def service():
-    """(state, config file name, when the state last changed) of the app's service."""
+    """(state, config file name, when the state last changed, server PID or None) of the app's service."""
     if not SYSTEMD:
         rec = started()
         if not rec:
-            return "inactive", None, []
+            return "inactive", None, [], None
         # it only ends by our Stop, which forgets it: gone without that is a crash or a failed start
-        return "active" if alive(rec) else "failed", rec["config"], [time.strftime("%H:%M", time.localtime(rec["at"]))]
+        return ("active" if alive(rec) else "failed", rec["config"], [time.strftime("%H:%M", time.localtime(rec["at"]))],
+                rec["pid"])
     r = subprocess.run(["systemctl", "--user", "show", UNIT, "-p", "ActiveState", "-p", "Description",
-                        "-p", "StateChangeTimestamp"], capture_output=True, text=True)
+                        "-p", "StateChangeTimestamp", "-p", "MainPID"], capture_output=True, text=True)
     props = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
     desc = props.get("Description", "")
     return (props.get("ActiveState", "inactive"), desc.removeprefix("PolyStrata ") if desc.startswith("PolyStrata ") else None,
-            props.get("StateChangeTimestamp", "").split(" ")[2:3])
+            props.get("StateChangeTimestamp", "").split(" ")[2:3], int(props.get("MainPID") or 0) or None)
+
+
+def since(pid):
+    """When a process started, or None."""
+    try:
+        return psutil.Process(pid).create_time() if pid else None
+    except psutil.Error:
+        return None
 
 
 def outside_server():
@@ -992,6 +1001,15 @@ class Manager(QWidget):
         pic_lay.setContentsMargins(0, 4, 0, 4)
         for w in (self.pictures, self.pictures_note, self.pictures_run):
             pic_lay.addWidget(w)
+        self.restart_box = QFrame(objectName="restartbox")
+        self.restart_text = QLabel(wordWrap=True)
+        self.restart_btn = QPushButton(objectName="primary")
+        self.restart_btn.clicked.connect(self.restart)
+        rb = QHBoxLayout(self.restart_box)
+        rb.setContentsMargins(10, 6, 6, 6)
+        rb.addWidget(self.restart_text, 1)
+        rb.addWidget(self.restart_btn)
+        self.restart_box.hide()
         self.search = QLineEdit(placeholderText="Search settings…  (Ctrl+F)", clearButtonEnabled=True)
         self.advanced = QCheckBox("Advanced")
         self.only_changed = QCheckBox("Changed")
@@ -1054,8 +1072,8 @@ class Manager(QWidget):
         foot.addWidget(self.presets_btn)
         foot.addWidget(self.revert_btn)
         foot.addWidget(self.save_btn)
-        panel, panel_lay = card("panel", QLabel("SETTINGS", objectName="caption"), self.model_file, self.pictures_box,
-                                self.search, toggles,
+        panel, panel_lay = card("panel", QLabel("SETTINGS", objectName="caption"), self.model_file, self.restart_box,
+                                self.pictures_box, self.search, toggles,
                                 self.empty, self.scroll, foot)
         panel_lay.setStretchFactor(self.scroll, 1)
 
@@ -1314,9 +1332,10 @@ class Manager(QWidget):
                              + ("  <b>Unsaved changes.</b>" if self.dirty() else ""))
         self.save_btn.setEnabled(self.dirty() and not self.busy())
         self.revert_btn.setEnabled(self.dirty())
+        self.show_restart()
         self.refilter()
 
-    def save(self, offer_restart=True):
+    def save(self):
         """Writes the settings on screen to the model's config; False if nothing was written."""
         p, c = self.selected()
         if not c:
@@ -1368,8 +1387,6 @@ class Manager(QWidget):
         self.cfgs[self.models.currentRow()] = (p, c)
         self.loaded = self.current_state()
         self.on_change()
-        if offer_restart:
-            self.offer_restart(p)
         return True
 
     def save_preset(self):
@@ -1438,11 +1455,33 @@ class Manager(QWidget):
                                     "them or the preset's value doesn't fit:\n"
                                     + "\n".join(ALL[k].label if k in ALL else k for k in skipped))
 
-    def offer_restart(self, p):
-        if self.srv.get("loaded") == p and QMessageBox.question(
-                self, "PolyStrata", "Saved. This model is running: restart it now to use the new settings?") \
-                == QMessageBox.StandardButton.Yes:
-            self.start()
+    def needs_restart(self):
+        """None, "unsaved" or "saved": edits on screen, or saved since it started, that the running model doesn't use.
+        The server reads its config once, at start."""
+        p, c = self.selected()
+        if not c or p != self.srv.get("loaded"):
+            return None
+        if self.dirty():
+            return "unsaved"
+        try:
+            return "saved" if self.srv.get("since") and p.stat().st_mtime > self.srv["since"] else None
+        except OSError:
+            return None
+
+    def show_restart(self):
+        why = self.needs_restart()
+        self.restart_box.setVisible(bool(why))
+        if not why:
+            return
+        self.restart_text.setText("This model is running. Your changes take effect when it restarts." if why == "unsaved"
+                                  else "Saved. The running model still uses the settings it started with.")
+        self.restart_btn.setText("Save and restart" if why == "unsaved" else "Restart now")
+        self.restart_btn.setEnabled(not self.busy() and not problems(self.selected()[1]))
+
+    def restart(self):
+        if self.dirty() and not self.save():
+            return
+        self.start()
 
     # ---- reading pictures
     def show_pictures(self):
@@ -1511,7 +1550,7 @@ class Manager(QWidget):
     def pictures_written(self, p, c):
         write_config(p, c)
         self.show_pictures()
-        self.offer_restart(p)
+        self.show_restart()
 
     def pictures_done(self, code, _config):
         """Takes the "vision" entry back out when the download or compile didn't give the files it names."""
@@ -1542,7 +1581,7 @@ class Manager(QWidget):
             if b == QMessageBox.StandardButton.Cancel:
                 return
             if b == QMessageBox.StandardButton.Save:
-                if not self.save(offer_restart=False):      # this start is the restart
+                if not self.save():
                     return
                 p, c = self.selected()
         if self.srv.get("source") == "outside":
@@ -1633,10 +1672,11 @@ class Manager(QWidget):
         self.timer.start()
 
     def poll(self):
-        state, name, when = service()
+        state, name, when, app_pid = service()
         source, pid = ("app" if state in ("active", "activating") else None), None
         if not source and state != "failed" and (o := outside_server()):
             (pid, name), source = o, "outside"
+        started_at = since(app_pid if source == "app" else pid)
         started_p, started_c = self.by_name(name)
         port = started_c.get("port", 8080) if started_c else None
         key = started_c.get("api_key") if started_c else None
@@ -1647,7 +1687,7 @@ class Manager(QWidget):
                                       (started_p, started_c))
         label = label_of(loaded_p, loaded_c) if loaded_c else (health or {}).get("model") or name or "?"
         self.srv = {"source": source, "pid": pid, "port": port, "health": health, "loaded": loaded_p if source else None,
-                    "label": label, "state": state}
+                    "label": label, "state": state, "since": started_at}
 
         chip = ("FAILED", "failed") if state == "failed" else ("STOPPED", "") if not source else \
             ("LOADING", "loading") if not health else ("RUNNING", "ready")
@@ -1733,6 +1773,7 @@ class Manager(QWidget):
         self.pictures.setEnabled(not busy)
         self.save_btn.setEnabled(self.dirty() and not busy)       # setup may be writing the same config
         self.save_btn.setToolTip("Saving waits until the download or update is done" if busy else "")
+        self.show_restart()
 
     def show_log(self, path):
         try:

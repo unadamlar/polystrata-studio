@@ -100,6 +100,7 @@ QFrame#problem { background: rgba(239, 68, 68, 24); border: 1px solid #6f2626; b
 QLabel#problemtext { background: rgba(239, 68, 68, 24); border: 1px solid #6f2626; border-radius: 10px; padding: 9px; }
 QFrame#recbox { border: 1px solid #3d3490; border-radius: 10px;
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(124, 108, 246, 46), stop:1 rgba(124, 108, 246, 12)); }
+QFrame#restartbox { background: rgba(251, 191, 36, 22); border: 1px solid #6b5216; border-radius: 10px; }
 QFrame#infobox { background: #131317; border: 1px solid #24242b; border-radius: 10px; }
 QTreeWidget { background: #131317; border: 1px solid #24242b; border-radius: 10px; outline: none; }
 QTreeWidget::item { padding: 6px 2px; border: none; }

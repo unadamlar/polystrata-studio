@@ -858,6 +858,7 @@ class Manager(QWidget):
         self.scan_out, self.scanning, self.scanned_for, self.mounts = None, False, None, ""
         self.updates_out, self.checking = [], False         # updates_out: the background check's result, when done
         self.waiting = None                                 # a run held back until that check ends
+        self.update_failed = None                           # when the last update failed, until one succeeds
         mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
 
         # left sidebar: models, run controls, PolyStrata maintenance
@@ -1740,6 +1741,8 @@ class Manager(QWidget):
         ago = "just now" if mins < 1 else f"{mins} min ago" if mins < 60 else f"at {time.strftime('%H:%M', time.localtime(at))}"
         found = "Couldn't reach GitHub" if n is None else "Up to date" if not n else f"{n} update{'s' * (n != 1)} waiting"
         text = f"{found} · {'tried' if n is None else 'checked'} {ago}"
+        if self.update_failed:
+            text = f"<span style='color:{RED}'>Update failed at {self.update_failed}: the log says why</span><br>{text}"
         if self.update_note.text() != text:
             self.update_note.setText(text)
 
@@ -1782,17 +1785,18 @@ class Manager(QWidget):
         if self.before_setup():
             self.run("setup", ["--update"], "Update PolyStrata", then=self.update_studio)
 
-    def update_studio(self, _code):
+    def update_studio(self, setup_code):
         """After PolyStrata's update: pulls this app's own clone, and offers a restart when that changed it."""
-        if STUDIO not in repos():
-            return
-        head = git_head(STUDIO)
-
         def after(code):
-            if not code and git_head(STUDIO) != head and QMessageBox.question(
+            self.update_failed = time.strftime("%H:%M") if code or setup_code else None
+            self.show_update_note()
+            if STUDIO in repos() and not code and git_head(STUDIO) != head and QMessageBox.question(
                     self, "PolyStrata", "PolyStrata Studio was updated. Restart it now?") == QMessageBox.StandardButton.Yes:
                 if self.close():
                     QProcess.startDetached(sys.executable, sys.orig_argv[1:])
+        if STUDIO not in repos():
+            return after(0)
+        head = git_head(STUDIO)
         self.run("git", ["-C", str(STUDIO), "pull", "--ff-only"], "Update PolyStrata Studio", refresh=False, then=after,
                  append=True)
 

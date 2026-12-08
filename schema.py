@@ -193,7 +193,9 @@ section(
     *([Setting("--vram-pool-physical", "Claim VRAM: count it directly", "flag", "off",
                "With \"Claim VRAM once\": sizes it from the card's actually free VRAM instead of what Windows offers. For "
                "a graphics card with no monitor attached.", "Off.", "default", advanced=True)] if sys.platform == "win32" else []),
-    Setting("--expert-swaps", "Expert swaps while writing", "int", "64 (0 = fixed cache)",
+    Setting("--expert-swaps", "Expert swaps while writing", "int",
+            lambda ctx: "64, fewer when the card's PCIe link measures slower (0 = fixed cache)" if ctx.get("sm")
+            else "64 (0 = fixed cache)",
             "How many often-used model parts may move into VRAM while it writes, replacing ones used less.",
             "Leave unset.", "default", advanced=True),
     Setting("--no-gpu-experts", "Keep experts off the GPU", "flag", "off",

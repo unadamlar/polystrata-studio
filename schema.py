@@ -10,6 +10,7 @@ kind: flag (on when present) | noflag (on when ABSENT, e.g. MTP = no --no-draft)
 default, help, rec, rec_value, lo, hi: text, or a function of the context the manager reads for the selected model
       (cpus, p_threads, e_threads, vram_mib, ram_free_mib, model_mib, model_ctx), so they fit any machine and model.
 """
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,7 +47,7 @@ def ctx_help(ctx):
 
 
 # model types (GGUF general.architecture) as the engine names them
-QWEN35, QWEN4, INKLING = ("qwen35moe", "clover_moe"), ("qwen4exp",), ("inkling2", "inkling2_loop")
+QWEN35, QWEN4, INKLING, GEMMA4 = ("qwen35moe", "clover_moe"), ("qwen4exp",), ("inkling2", "inkling2_loop"), ("gemma4",)
 
 
 def kv_formats(ctx):
@@ -116,6 +117,9 @@ section(
     Setting("--basinkv-kv-quant", "BasinKV: RAM storage format", "choice", "int8",
             "BasinKV only: format of the conversation memory kept in RAM.", choices=("int8", "wht_int4"), advanced=True,
             models=QWEN35 + QWEN4 + INKLING),
+    Setting("--basinkv-qsa", "BasinKV: use the model's own index", "flag", "off",
+            "BasinKV only: picks the blocks with Qwen4's own attention index instead of the index type above. It keeps "
+            "that index in VRAM and writes without CUDA graphs, which can be slower.", advanced=True, models=QWEN4),
 )
 
 section(
@@ -157,6 +161,10 @@ section(
     Setting("--prompt-batch", "Prompt batch size", "int", "1024 tokens",
             "Prompt tokens read at a time. Larger can read long prompts faster, at about 1.4 MB of VRAM per token.",
             "Leave unset.", "default"),
+    Setting("--prompt-int8", "Faster prompts on RTX 20 cards", "flag", "off",
+            "For NVIDIA RTX 20 series cards: reads prompts with 8-bit math, as newer cards already do. Faster prompts; "
+            "answers can differ very slightly. No effect on RTX 30 and newer.", advanced=True,
+            models=INKLING + GEMMA4 + QWEN4),
     Setting("--no-graphs", "Disable CUDA graphs", "flag", "off",
             "Runs the GPU work step by step instead of replaying recorded batches. For troubleshooting only; slower.",
             "Off.", "default", advanced=True),
@@ -182,6 +190,9 @@ section(
     Setting("--vram-pool", "Claim VRAM once", "flag", "off",
             "Takes all free VRAM at load and shares it between the model and the conversation memory as the chat "
             "grows, without giving any back.", "Off.", "default", advanced=True),
+    *([Setting("--vram-pool-physical", "Claim VRAM: count it directly", "flag", "off",
+               "With \"Claim VRAM once\": sizes it from the card's actually free VRAM instead of what Windows offers. For "
+               "a graphics card with no monitor attached.", "Off.", "default", advanced=True)] if sys.platform == "win32" else []),
     Setting("--expert-swaps", "Expert swaps while writing", "int", "64 (0 = fixed cache)",
             "How many often-used model parts may move into VRAM while it writes, replacing ones used less.",
             "Leave unset.", "default", advanced=True),
@@ -204,7 +215,8 @@ section(
     Setting("--stage-ring", "Staging ring", "choice", "0",
             "Overlaps copying and computing in two halves of the staging buffer.", choices=("0", "1"), advanced=True),
     Setting("--stage-next", "Stage next layer", "choice", "0",
-            "With the staging ring, copies the next layer's experts while one layer computes.", choices=("0", "1"),
+            "Copies the next layer's experts while one layer computes. Without the staging ring it gathers them in RAM "
+            "first, which takes about twice the staging buffer of extra RAM.", choices=("0", "1"),
             advanced=True),
     Setting("--stage-read-mib", "Staging for long reads", "int", "2048 MB (0 = never)",
             "Staging size a long prompt read may borrow from the expert cache.", advanced=True),

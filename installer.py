@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 import psutil
-from PyQt6.QtCore import QObject, QProcess, Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QDesktopServices
 from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
@@ -274,7 +274,7 @@ def pick_draft(drafts, variant):
         next((d for d in drafts if "q8_0" in d[0].lower()), None) or min(drafts, key=lambda d: d[1], default=None)
 
 
-def download(repo, files, folder, emit, stopped):
+def download(repo, files, folder, emit, stopped, rev="main"):
     """Downloads files into folder as .part files (a rerun continues them), checks each one's sha256, then renames it."""
     folder.mkdir(parents=True, exist_ok=True)
     total, done, label, last = sum(f[1] for f in files), 0, repo.split("/")[-1], 0
@@ -285,7 +285,7 @@ def download(repo, files, folder, emit, stopped):
             continue
         part = dest.with_name(dest.name + ".part")
         have = part.stat().st_size if part.exists() else 0
-        req = urllib.request.Request(f"{HF}/{repo}/resolve/main/{urllib.parse.quote(path)}",
+        req = urllib.request.Request(f"{HF}/{repo}/resolve/{rev}/{urllib.parse.quote(path)}",
                                      headers={"User-Agent": "polystrata-studio", **({"Range": f"bytes={have}-"} if have else {})})
         with urllib.request.urlopen(req, timeout=60) as r, open(part, "ab" if r.status == 206 else "wb") as out:
             have = have if r.status == 206 else 0
@@ -340,10 +340,15 @@ def stop_process(proc):
             proc.kill()
 
 
-def start_setup(proc, root, *args):
+def start_setup(proc, root, *args, env=None):
     """Starts setup in `proc` in a process group of its own, so that Ctrl+C (interrupt) reaches only setup's processes.
-    Windows: this app has no console (main), so Qt gives setup a hidden console of its own."""
+    Windows: this app has no console (main), so Qt gives setup a hidden console of its own. env: variables to add."""
     program, args = setup_command(root, *args)
+    if env:
+        e = QProcessEnvironment.systemEnvironment()
+        for k, v in env.items():
+            e.insert(k, v)
+        proc.setProcessEnvironment(e)
     proc.setWorkingDirectory(str(Path(root) / "terminal"))
     if hasattr(proc, "setUnixProcessParameters"):
         proc.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
@@ -387,19 +392,20 @@ class SetupRun(QWidget):
         if wait and self.proc:
             self.proc.waitForFinished(15000)
 
-    def fetch(self, repo, files, folder, root, args):
-        """Downloads a Hugging Face model first, then runs setup with args."""
+    def fetch(self, repo, files, folder, root, args, rev="main", env=None):
+        """Downloads files from a Hugging Face repo first, then runs setup with args (None: no setup)."""
         self.result, self.fetching, self.stopping = None, True, False
         self.step.setText("Downloading from Hugging Face…")
         self.detail.setText("")
         self.bar.setRange(0, 0)
         self.stop_btn.show()
         self.show()
-        self.log.appendPlainText(f"Downloading {', '.join(f[0] for f in files)} from {HF}/{repo} to {folder}\n")
+        if files:
+            self.log.appendPlainText(f"Downloading {', '.join(f[0] for f in files)} from {HF}/{repo} to {folder}\n")
 
         def work():
-            download(repo, files, folder, self.progress.emit, lambda: self.stopping)
-            return root, args
+            download(repo, files, folder, self.progress.emit, lambda: self.stopping, rev)
+            return root, args, env
         self.background.run(work, self.fetched)
 
     def fetched(self, result):
@@ -408,9 +414,11 @@ class SetupRun(QWidget):
             self.result = {"kind": "interrupted"} if self.stopping else {"message": f"The download failed: {result}"}
             self.log.appendPlainText(f"Download: {result}")
             return self.ended(1, None)
+        if result[1] is None:
+            return self.ended(0, None)
         self.start(*result)
 
-    def start(self, root, args):
+    def start(self, root, args, env=None):
         self.result, self.buf = None, b""
         self.stop_btn.show()
         self.step.setText("Starting setup…")
@@ -423,7 +431,7 @@ class SetupRun(QWidget):
             lambda: self.log.appendPlainText(bytes(self.proc.readAllStandardError()).decode(errors="replace")
                                              .replace("\r", "\n").rstrip("\n")))
         self.proc.finished.connect(self.ended)
-        start_setup(self.proc, root, *args, "--output", "jsonl")
+        start_setup(self.proc, root, *args, "--output", "jsonl", env=env)
         self.show()
 
     def events(self):

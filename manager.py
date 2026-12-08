@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QF
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from schema import NOT_SHOWN, SECTIONS, SETUP_FLAGS  # noqa: E402
-from installer import NO_WINDOW, POLY_SETTINGS, WINDOWS, Discover, Welcome, interrupt, start_setup, venv_python  # noqa: E402
+from installer import NO_WINDOW, POLY_SETTINGS, WINDOWS, Discover, SetupRun, Welcome, interrupt, start_setup, venv_python  # noqa: E402
 from look import AMBER, GREEN, GREY, RED, Cards, style  # noqa: E402
 
 
@@ -388,6 +388,73 @@ def repoint(p, c, new):
         if isinstance(c.get(key), list):
             c[key] = [moved.get(str(x), x) for x in c[key]]
     write_config(p, c)
+
+
+# ---- reading pictures: the encoder setup's family tables name, and the "vision" entry setup writes for it
+
+VISION_TABLES = r"""
+import json, re, setup as S
+fams = {}
+for table in ("FAMILIES", "QWEN4_FAMILIES"):
+    for f, d in getattr(S, table, {}).items():
+        m = re.search(r"huggingface\.co/([^/]+/[^/]+)/resolve/([^/]+)/", d.get("mmproj_hf") or "")
+        sha = d.get("sha256", {})
+        if d.get("engine") == "poly" and m and d.get("mmproj") in sha:
+            fams[f] = {"arch": d.get("arch"), "files": [n for n in sha if n != d["mmproj"]], "repo": m[1], "rev": m[2],
+                       "mmproj": d["mmproj"], "size": sha[d["mmproj"]][0], "sha": sha[d["mmproj"]][1]}
+print(json.dumps({"families": fams, "max_tokens": {k: v["max_tokens"] for k, v in S.VISION.items()},
+                  "gpu_gb": S.POLY_VISION_GPU_GB, "threads_cap": S.VISION_THREADS_CAP}))
+"""
+
+
+@functools.cache
+def vision_tables(term):
+    try:
+        out = subprocess.run([sys.executable, "-c", VISION_TABLES], cwd=term, capture_output=True, text=True, timeout=60,
+                             **NO_WINDOW).stdout
+        return json.loads(out)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def vision_family(c, t):
+    """The setup family whose picture encoder fits this model: the one whose files it is, else the only one of its
+    architecture (a fine-tune of it). None where Studio leaves pictures to setup: other engines, AMD, Mac."""
+    m, eng = model_path(c), Path(str(c.get("exe"))).parent
+    try:
+        build = json.loads((eng / "BUILD.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not (t and m and poly(c)) or sys.platform == "darwin" or "hip" in (c.get("backend"), build.get("backend")):
+        return None
+    fams = t["families"]
+    own = [f for f, d in fams.items() if Path(m).name in d["files"]]
+    same = {(d["repo"], d["mmproj"]): f for f, d in fams.items() if d["arch"] and d["arch"] == c.get("arch")}
+    return own[0] if own else next(iter(same.values())) if len(same) == 1 else None
+
+
+def vision_exe(c):
+    return Path(c["exe"]).parent / ("strata-vision.exe" if WINDOWS else "strata-vision")
+
+
+def find_encoder(d, cfgs):
+    """The family's encoder file if it's already on disk: named by a model's config, or beside a model."""
+    places = [Path(v["mmproj"]) for _, c in cfgs for k in ("vision", "vision_off")
+              if isinstance(v := c.get(k), dict) and v.get("mmproj")]
+    places += [Path(m).with_name(d["mmproj"]) for _, c in cfgs if (m := model_path(c))]
+    return next((p for p in places if p.name == d["mmproj"] and p.is_file() and p.stat().st_size == d["size"]), None)
+
+
+def vision_section(c, encoder, t):
+    """The "vision" entry setup writes: the encoder on the GPU from setup's VRAM threshold up, else on the CPU."""
+    g = c.get("gpu")
+    mem = gpu_memory(g[0] if isinstance(g, list) else g or 0)
+    gpu = bool(mem) and mem[1] / 1024 >= t["gpu_gb"]
+    v = {"exe": str(vision_exe(c)), "mmproj": str(encoder), "model": model_path(c), "gpu": gpu,
+         "max_tokens": t["max_tokens"]["gpu" if gpu else "cpu"]}
+    if not gpu:
+        v["threads"] = max(1, min((os.cpu_count() or 8) // 2, t["threads_cap"]))
+    return v
 
 
 def parse_args(args, known=True):
@@ -902,6 +969,18 @@ class Manager(QWidget):
         # right panel: settings
         self.model_file = QLabel(objectName="muted")
         self.model_file.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.pictures = QCheckBox("Reads pictures")
+        self.pictures.clicked.connect(self.toggle_pictures)
+        self.pictures_note = QLabel(wordWrap=True, objectName="help")
+        self.pictures_run = SetupRun(self.setup_log)
+        self.pictures_run.hide()
+        self.pictures_run.finished.connect(self.pictures_done)
+        self.pictures_undo = []                         # configs given a "vision" entry the running download/compile must back
+        self.pictures_box = QWidget()
+        pic_lay = QVBoxLayout(self.pictures_box)
+        pic_lay.setContentsMargins(0, 4, 0, 4)
+        for w in (self.pictures, self.pictures_note, self.pictures_run):
+            pic_lay.addWidget(w)
         self.search = QLineEdit(placeholderText="Search settings…  (Ctrl+F)", clearButtonEnabled=True)
         self.advanced = QCheckBox("Advanced")
         self.only_changed = QCheckBox("Changed")
@@ -958,7 +1037,8 @@ class Manager(QWidget):
         foot.addWidget(self.summary, 1)
         foot.addWidget(self.revert_btn)
         foot.addWidget(self.save_btn)
-        panel, panel_lay = card("panel", QLabel("SETTINGS", objectName="caption"), self.model_file, self.search, toggles,
+        panel, panel_lay = card("panel", QLabel("SETTINGS", objectName="caption"), self.model_file, self.pictures_box,
+                                self.search, toggles,
                                 self.empty, self.scroll, foot)
         panel_lay.setStretchFactor(self.scroll, 1)
 
@@ -1075,6 +1155,7 @@ class Manager(QWidget):
         self.other_note.setVisible(not poly(c))
         self.not_shown.setVisible(poly(c))
         self.show_files(p, c)
+        self.show_pictures()
         self.loading = False
         self.loaded = self.current_state()
         self.show_problems()
@@ -1251,10 +1332,99 @@ class Manager(QWidget):
         self.cfgs[self.models.currentRow()] = (p, c)
         self.loaded = self.current_state()
         self.on_change()
+        self.offer_restart(p)
+
+    def offer_restart(self, p):
         if self.srv.get("loaded") == p and QMessageBox.question(
                 self, "PolyStrata", "Saved. This model is running: restart it now to use the new settings?") \
                 == QMessageBox.StandardButton.Yes:
             self.start()
+
+    # ---- reading pictures
+    def show_pictures(self):
+        p, c = self.selected()
+        t = vision_tables(TERM)
+        fam = vision_family(c, t) if c else None
+        self.pictures_box.setVisible(bool(fam))
+        if not fam or self.pictures_run.running():
+            return
+        d, v, off = t["families"][fam], c.get("vision"), c.get("vision_off")
+        self.pictures.setChecked(bool(v))
+        if v:
+            note = (f"On. The picture encoder runs on the {'GPU' if v.get('gpu') else 'CPU'}. Send pictures from "
+                    "Open chat or any app that talks to this model.")
+        elif off and Path(off.get("exe", "")).is_file() and Path(off.get("mmproj", "")).is_file():
+            note = "Off. Turning it on takes effect at the model's next start."
+        else:
+            n = sum(vision_family(k, t) == fam and not k.get("vision") for _, k in self.cfgs)
+            note = (f"Off. Turning it on {self.pictures_steps(d, c) or 'adds it'}, once"
+                    + (", for both models of this kind." if n == 2 else f", for all {n} models of this kind." if n > 2 else "."))
+        self.pictures_note.setText(note)
+
+    def pictures_steps(self, d, c):
+        return " and ".join(([f"downloads the picture encoder ({d['size'] / 1e9:.1f} GB)"]
+                             if not find_encoder(d, self.cfgs) else [])
+                            + (["compiles the picture reader (a few minutes)"] if not vision_exe(c).is_file() else []))
+
+    def toggle_pictures(self, on):
+        p, c = self.selected()
+        t = vision_tables(TERM)
+        fam = vision_family(c, t) if c else None
+        if not fam:
+            return
+        if not on:
+            c["vision_off"] = c.pop("vision")
+            return self.pictures_written(p, c)
+        off = c.get("vision_off")
+        if off and Path(off.get("exe", "")).is_file() and Path(off.get("mmproj", "")).is_file():
+            c["vision"] = c.pop("vision_off")
+            return self.pictures_written(p, c)
+        # the first time: every model of this family that hasn't had it gets it, from one download and one compile
+        d = t["families"][fam]
+        targets = [(q, k) for q, k in self.cfgs if vision_family(k, t) == fam and (q == p or not k.get("vision"))]
+        encoder, build, steps = find_encoder(d, self.cfgs), not vision_exe(c).is_file(), self.pictures_steps(d, c)
+        question = f"Turn on pictures for {', '.join(label_of(q, k) for q, k in targets)}?" + (f" This {steps}." if steps else "")
+        # a compile replaces engine files, so it stops the running model; a download alone doesn't need to
+        if not (self.before_setup(question) if build else
+                QMessageBox.question(self, "PolyStrata", question) == QMessageBox.StandardButton.Yes):
+            self.pictures.setChecked(False)
+            return
+        encoder = encoder or Path(model_path(c)).with_name(d["mmproj"])
+        for q, k in targets:
+            k.pop("vision_off", None)
+            k["vision"] = vision_section(k, encoder, t)
+            write_config(q, k)
+        self.pictures_undo = [q for q, _ in targets]
+        self.pictures_note.setText("")
+        self.pictures_run.fetch(d["repo"], [] if encoder.is_file() else [(d["mmproj"], d["size"], d["sha"])],
+                                encoder.parent, ROOT, ["--update"] if build else None, rev=d["rev"],
+                                # setup's update without its git pull: it compiles the reader a "vision" entry asks for
+                                env={"STRATA_UPDATE_PULLED": "1"})
+        self.update_buttons()
+
+    def pictures_written(self, p, c):
+        write_config(p, c)
+        self.show_pictures()
+        self.offer_restart(p)
+
+    def pictures_done(self, code, _config):
+        """Takes the "vision" entries back out when the download or compile didn't give the files they name."""
+        undo, self.pictures_undo = self.pictures_undo, []
+        broken = []
+        for q in undo:
+            k = json.loads(q.read_text())
+            v = k.get("vision") or {}
+            if code or not (Path(v.get("exe", "")).is_file() and Path(v.get("mmproj", "")).is_file()):
+                k.pop("vision", None)
+                write_config(q, k)
+                broken.append(q)
+        if broken and not code:
+            QMessageBox.warning(self, "PolyStrata", "Setup finished but didn't make the picture reader, so pictures "
+                                "stay off. The setup output tab has the details.")
+        if not broken:
+            self.pictures_run.hide()
+        self.refresh_models()
+        self.update_buttons()
 
     # ---- server
     def start(self):
@@ -1436,7 +1606,7 @@ class Manager(QWidget):
 
     def update_buttons(self):
         p, c = self.selected()
-        busy = self.proc is not None or self.discover.run.running()
+        busy = self.proc is not None or self.discover.run.running() or self.pictures_run.running()
         src, loaded = self.srv.get("source"), self.srv.get("loaded")
         self.start_btn.setText("Start" if not src else "Restart" if p == loaded else "Switch to this model")
         self.start_btn.setEnabled(bool(c) and not problems(c) and not busy)
@@ -1446,6 +1616,7 @@ class Manager(QWidget):
         for b in self.maint:
             b.setEnabled(not busy)
         self.remove_btn.setEnabled(bool(c) and not busy)
+        self.pictures.setEnabled(not busy)
 
     def show_log(self, path):
         try:
@@ -1651,12 +1822,14 @@ class Manager(QWidget):
             self.pages.setCurrentIndex(0)
 
     def closeEvent(self, e):
-        if self.discover.run.running():
-            if QMessageBox.question(self, "PolyStrata", "A model is still downloading. Stop it and close? "
+        for run in (self.discover.run, self.pictures_run):
+            if not run.running():
+                continue
+            if QMessageBox.question(self, "PolyStrata", "A download or setup is still running. Stop it and close? "
                                     "Downloading it again later continues where it stopped.") != QMessageBox.StandardButton.Yes:
                 e.ignore()
                 return
-            self.discover.run.stop(wait=True)
+            run.stop(wait=True)
         if self.dirty():
             b = QMessageBox.question(self, "PolyStrata", "Save your changes before closing?",
                                      QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard

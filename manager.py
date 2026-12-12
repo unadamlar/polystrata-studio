@@ -770,7 +770,7 @@ class Row(QFrame):
         self.flag_lbl = QLabel(s.key if s.key.startswith("--") else s.key.replace("cfg:", "config: ")
                                .replace("sampling:", "sampling: "), objectName="flag")
         self.help_lbl, self.rec_lbl = QLabel(objectName="help", wordWrap=True), QLabel(objectName="rec", wordWrap=True)
-        for wdg in (self.flag_lbl, self.help_lbl, self.rec_lbl):
+        for wdg in (self.flag_lbl, self.help_lbl):
             d.addWidget(wdg)
         self.details.hide()
 
@@ -779,6 +779,9 @@ class Row(QFrame):
         outer.setSpacing(3)
         outer.addLayout(top)
         outer.addWidget(self.details)
+        self.rec_lbl.setContentsMargins(22, 0, 4, 4)
+        outer.addWidget(self.rec_lbl)
+        self.filtered = False
         self.apply(ctx)
 
     def mousePressEvent(self, e):                       # a click on the name folds the explanation out or in
@@ -787,6 +790,7 @@ class Row(QFrame):
     def fold(self, on):
         self.info.setText("⌄" if on else "›")
         self.details.setVisible(on)
+        self.rec_lbl.setVisible(bool(self.t["rec"]) and (on or self.filtered))
 
     def apply(self, ctx):
         """Fill in the texts that depend on the machine and the model (schema fields may be functions of ctx)."""
@@ -829,7 +833,7 @@ class Row(QFrame):
     def show_recommendation(self, override=None):
         self.t["rec"], self.t["rec_value"] = override or self.base_rec
         self.rec_lbl.setText(f"Recommended: {self.t['rec']}" if self.t["rec"] else "")
-        self.rec_lbl.setVisible(bool(self.t["rec"]))
+        self.fold(self.info.isChecked())
         tip = f"<p><b>{self.s.label}</b></p><p>{self.help_lbl.text()}</p>" + (f"<p>Recommended: {self.t['rec']}</p>" if self.t["rec"] else "")
         self.title.setToolTip(tip)
         self.w.setToolTip(tip)
@@ -921,19 +925,27 @@ class Section(QWidget):
         self.last = ("", False, False, False, True)
 
     def filter(self, text, advanced, only_changed, only_off_rec, engine=True):
+        entering = only_off_rec and not self.last[3]
         self.last = (text, advanced, only_changed, only_off_rec, engine)
+        if entering and any(r.off_rec() for r in self.rows):
+            self.head.blockSignals(True)
+            self.head.setChecked(True)
+            self.head.blockSignals(False)
         n = sum(r.is_changed() for r in self.rows)
         open_ = self.head.isChecked()
         self.head.setArrowType(Qt.ArrowType.DownArrow if open_ else Qt.ArrowType.RightArrow)
         self.head.setText(self.title.upper())
         self.badge.setText(f"{n} changed")
-        self.badge.setVisible(bool(n))
+        self.badge.setVisible(bool(n) and not only_off_rec)
         shown = 0
         for r in self.rows:
             vis = (r.fits or r.is_changed()) and r.matches(text) \
                 and (advanced or not r.s.advanced or r.is_changed() or r.off_rec() or bool(text)) \
                 and (not only_changed or r.is_changed()) and (not only_off_rec or r.off_rec()) \
                 and (engine or not r.s.key.startswith("--"))
+            if r.filtered != only_off_rec:
+                r.filtered = only_off_rec
+                r.fold(r.info.isChecked())
             r.setVisible(open_ and vis)
             shown += vis
         self.setVisible(shown > 0)
@@ -1109,7 +1121,9 @@ class Manager(QWidget):
         self.search = QLineEdit(placeholderText="Search settings…  (Ctrl+F)", clearButtonEnabled=True)
         self.advanced = QCheckBox("Advanced")
         self.only_changed = QCheckBox("Changed")
+        self.off_count = 0
         self.only_off_rec = QCheckBox("Not recommended")
+        self.only_off_rec.setToolTip("Show settings with a specific recommended value that differs from yours.")
         self.describe = QCheckBox("Descriptions")
         for w in (self.search, self.advanced, self.only_changed, self.only_off_rec):
             (w.textChanged if w is self.search else w.toggled).connect(self.refilter)
@@ -1125,35 +1139,39 @@ class Manager(QWidget):
         body = QVBoxLayout()
         body.setContentsMargins(0, 0, 6, 0)
         body.setSpacing(2)
-        self.no_match = QLabel("No setting matches. Clear the search, or tick Advanced / untick Changed.",
-                               wordWrap=True, objectName="muted")
+        self.no_match = QLabel(wordWrap=True, objectName="muted")
         self.no_match.hide()
         body.addWidget(self.no_match)
         for sec in self.sections:
             body.addWidget(sec)
-        body.addSpacing(8)
+        self.extra_flags = QWidget()
+        extra = QVBoxLayout(self.extra_flags)
+        extra.setContentsMargins(0, 8, 0, 0)
+        body.addWidget(self.extra_flags)
+        self.only_off_rec.toggled.connect(self.extra_flags.setHidden)
         self.other_caption = QLabel("OTHER ENGINE FLAGS", objectName="caption")
         engine_help = QPushButton("The engine's own list of flags", objectName="small")
         engine_help.clicked.connect(self.engine_help)
         cap = QHBoxLayout()
         cap.addWidget(self.other_caption, 1)
         cap.addWidget(engine_help)
-        body.addLayout(cap)
+        extra.addLayout(cap)
         self.other_note = QLabel(wordWrap=True, objectName="help")
-        body.addWidget(self.other_note)
+        extra.addWidget(self.other_note)
         self.other = QPlainTextEdit(placeholderText="Flags this list doesn't cover, one per line, e.g. --some-flag 4")
         self.other.setFont(mono)
         self.other.setMinimumHeight(70)
         self.other.textChanged.connect(self.on_change)
-        body.addWidget(self.other)
+        extra.addWidget(self.other)
         self.not_shown = QLabel(NOT_SHOWN, wordWrap=True, objectName="help")
-        body.addWidget(self.not_shown)
+        extra.addWidget(self.not_shown)
         body.addStretch()
         self.settings_w = QWidget(objectName="settings")
         self.settings_w.setLayout(body)
         self.scroll = QScrollArea(widgetResizable=True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setWidget(self.settings_w)
+        self.only_off_rec.toggled.connect(lambda _: self.scroll.verticalScrollBar().setValue(0))
         self.empty = QLabel("No models installed yet. <b>Download models…</b> on the left picks one for this machine.",
                             wordWrap=True)
         self.save_btn, self.revert_btn = QPushButton("Save", objectName="primary"), QPushButton("Revert")
@@ -1409,7 +1427,14 @@ class Manager(QWidget):
         for sec in self.sections:
             sec.filter(self.search.text(), self.advanced.isChecked(), self.only_changed.isChecked(),
                        self.only_off_rec.isChecked(), poly(self.selected()[1]))
-        self.no_match.setVisible(bool(self.cfgs) and not any(sec.isVisibleTo(self.settings_w) for sec in self.sections))
+        empty = bool(self.cfgs) and not any(sec.isVisibleTo(self.settings_w) for sec in self.sections)
+        if empty:
+            message = "No setting matches these filters."
+            if self.only_off_rec.isChecked():
+                message = ("Other filters hide the differences. Clear the search or untick Changed."
+                           if self.off_count else "Your settings match all recommended values for this model.")
+            self.no_match.setText(message)
+        self.no_match.setVisible(empty)
 
     def update_recommendations(self):
         rows = self.rows
@@ -1450,6 +1475,8 @@ class Manager(QWidget):
         n = sum(r.is_changed() for r in self.rows.values())
         engine = poly(self.selected()[1])
         m = sum(r.off_rec() and (engine or not k.startswith("--")) for k, r in self.rows.items())
+        self.off_count = m
+        self.only_off_rec.setText(f"Not recommended ({m})")
         self.summary.setText(f"<b>{n}</b> setting{'s' if n != 1 else ''} differ from PolyStrata's defaults "
                              "(highlighted)." + (f"  <b>{m}</b> differ{'s' if m == 1 else ''} from the recommendation." if m else "")
                              + ("  <b>Unsaved changes.</b>" if self.dirty() else ""))

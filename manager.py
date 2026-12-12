@@ -705,6 +705,32 @@ def lan_address():
         return None
 
 
+def open_in_file_explorer(path):
+    """Show `path` in the system file explorer (selecting it when supported), or open its folder."""
+    p = Path(path)
+    if WINDOWS:
+        if p.exists():
+            subprocess.Popen(["explorer", f"/select,{os.path.normpath(p)}"])
+            return
+    elif sys.platform == "darwin":
+        if p.exists():
+            subprocess.Popen(["open", "-R", str(p)])
+            return
+    elif p.exists():
+        try:
+            from PyQt6.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage
+            iface = QDBusInterface("org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+                                   "org.freedesktop.FileManager1", QDBusConnection.sessionBus())
+            if iface.isValid():
+                reply = iface.call("ShowItems", [QUrl.fromLocalFile(str(p)).toString()], "")
+                if reply.type() != QDBusMessage.MessageType.ErrorMessage:
+                    return
+        except Exception:
+            pass
+    if p.parent.is_dir():
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(p.parent)))
+
+
 # ---- settings widgets: one compact line per setting, details on hover or click (LM Studio style)
 
 class Row(QFrame):
@@ -1074,7 +1100,12 @@ class Manager(QWidget):
         info_w = QWidget()
         info_lay = QVBoxLayout(info_w)
         info_lay.setContentsMargins(0, 4, 0, 0)
-        info_lay.addWidget(QLabel("MODEL", objectName="caption"))
+        self.open_folder_btn = QPushButton("Open in file explorer", objectName="small")
+        self.open_folder_btn.clicked.connect(self.open_model_folder)
+        model_head = QHBoxLayout()
+        model_head.addWidget(QLabel("MODEL", objectName="caption"), 1)
+        model_head.addWidget(self.open_folder_btn)
+        info_lay.addLayout(model_head)
         info_lay.addLayout(self.meta_grid)
         info_lay.addStretch()
         info_scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
@@ -1422,6 +1453,11 @@ class Manager(QWidget):
             return
         repoint(p, c, Path(path))
         self.after_repoint()
+
+    def open_model_folder(self):
+        _, c = self.selected()
+        if c and (m := model_path(c)):
+            open_in_file_explorer(m)
 
     def refilter(self):
         for sec in self.sections:
@@ -1931,6 +1967,15 @@ class Manager(QWidget):
         for b in self.maint:
             b.setEnabled(not busy)
         self.remove_btn.setEnabled(bool(c) and not busy)
+        m = model_path(c) if c else None
+        mp = Path(m) if m else None
+        can_open = bool(mp and (mp.exists() or mp.parent.is_dir()))
+        self.open_folder_btn.setEnabled(can_open)
+        self.open_folder_btn.setToolTip(
+            f"Show {mp} in file explorer" if mp and mp.exists() else
+            f"Open {mp.parent} in file explorer" if can_open else
+            f"Model folder not found: {mp.parent}" if mp else ""
+        )
         self.pictures.setEnabled(not busy)
         self.save_btn.setEnabled(self.dirty() and not busy)       # setup may be writing the same config
         self.save_btn.setToolTip("Saving waits until the download or update is done" if busy else "")

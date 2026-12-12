@@ -59,9 +59,14 @@ def kv_formats(ctx):
                and "nvfp4" in (ctx.get("engine_flags") or {"nvfp4"}) else ()))
 
 
-def sampling_rec(qwen4):
-    return lambda ctx: "Leave unset for client control." + (
-        f" Qwen4 suggests {qwen4}." if ctx.get("arch") in QWEN4 else "")
+QWEN4_SAMPLING = {
+    "sampling:temperature": "1.0 with thinking, 0.7 without",
+    "sampling:top_p": "0.95 with thinking, 0.80 without",
+    "sampling:top_k": "20 in either mode",
+    "sampling:min_p": "0 in either mode",
+    "sampling:presence_penalty": "0 with thinking, 1.5 without",
+    "sampling:repetition_penalty": "1 in either mode",
+}
 
 
 @dataclass
@@ -72,7 +77,7 @@ class Setting:
     default: object         # what you get when it is not set, in words
     help: object
     rec: object = ""        # recommendation, in words ("" = none)
-    rec_value: object = ""  # value "Use recommended" sets ("" = none; "default" = unset)
+    rec_value: object = ""  # value the suggestion button sets ("" = none; "default" = unset)
     choices: object = ()    # or a function of ctx
     advanced: bool = False
     models: tuple = ()      # model types it works on (hidden for others unless set); () = all
@@ -107,15 +112,17 @@ section(
     Setting("--kv-block-cache", "GPU cache size in blocks", "int", "off",
             "Qwen4 on CUDA or HIP. Keep conversation memory in RAM and cache this many blocks per layer on the GPU. "
             "Use multiples of 32 from 1024 to 1048576. Incompatible with BasinKV and GPU token limits. "
-            "Full reservation and parallel requests disable it. The cache reserves RAM for the entire context at load.",
+            "Full reservation and parallel requests disable it. The cache reserves RAM for the entire context at load. "
+            "PolyStrata suggests this over BasinKV when the selected blocks must retain their original precision.",
             "Leave off for short chats. For one long chat, try 4096 blocks with context above 22,528 tokens.", models=QWEN4),
     Setting("--kv-block-stage-above", "Move long prompts to RAM after", "int", "1024 tokens",
             "With the block cache, move prompts this long to RAM after reading. 0 uses the cache from the start.",
             advanced=True, models=QWEN4),
     Setting("--basinkv", "BasinKV long-context offload", "flag", "off",
             "Experimental: keeps a small part of the conversation memory on the GPU and moves the rest to RAM, picking "
-            "the parts that matter for each step. Big VRAM saving at 128-256K; PolyStrata reports full recall in its "
-            "tests.", "Off, unless VRAM runs out on long chats.", "default", models=QWEN35 + QWEN4 + INKLING),
+            "the parts that matter for each step. PolyStrata suggests BasinKV when reply speed matters most and "
+            "approximate recall is acceptable. It can miss occurrences in a long document.",
+            "Off, unless VRAM runs out on long chats.", "default", models=QWEN35 + QWEN4 + INKLING),
     Setting("--basinkv-resident", "BasinKV: tokens kept on GPU", "int", "2048 per layer",
             "BasinKV only: how many recent tokens stay on the GPU (multiple of 256).", advanced=True,
             models=QWEN35 + QWEN4 + INKLING),
@@ -198,7 +205,8 @@ section(
     Setting("--dmtp-conf-cut", "DMTP confidence cutoff", "float", "automatic",
             "Stop guessing when confidence drops below this fraction (0 to 1, 0 disables).", advanced=True, models=QWEN4),
     *([Setting("--partial-window", "Partial cache draft window", "int", "automatic",
-               "Metal only. Use 3 to 8 when experts do not all fit and Draft window is unset.", advanced=True)]
+               "Metal only. Use 3 to 8 when experts do not all fit and Draft window is unset. "
+               "PolyStrata recommends 16-bit draft snapshots with this option.", advanced=True)]
       if sys.platform == "darwin" else []),
     Setting("--threads", "CPU threads", "slider", lambda ctx: str(threads_default(ctx["cpus"])),
             lambda ctx: "CPU threads for the parts of the model that don't fit on the GPU. The default is 70% of the "
@@ -363,22 +371,22 @@ section(
     Setting("sampling:temperature", "Temperature", "float", "client decides, greedy with MTP if sampling is omitted",
             "Zero picks the most likely word. Positive values add randomness when a request omits temperature. "
             "For drafting with sampling, enable Leviathan on engines that support it.",
-            sampling_rec("1.0 with thinking, 0.7 without"), "default"),
+            "Leave unset for client control.", "default"),
     Setting("sampling:top_p", "Top P", "float", "client decides",
             "Only the most likely words that add up to this share are considered.",
-            sampling_rec("0.95 with thinking, 0.80 without"), "default"),
+            "Leave unset for client control.", "default"),
     Setting("sampling:top_k", "Top K", "int", "client decides",
             "Only the K most likely words are considered (0 = off; the engine keeps at most 64).",
-            sampling_rec("20 in either mode"), "default"),
+            "Leave unset for client control.", "default"),
     Setting("sampling:min_p", "Min P", "float", "client decides",
-            "Drops words less likely than this share of the top word.", sampling_rec("0 in either mode"), "default"),
+            "Drops words less likely than this share of the top word.", "Leave unset for client control.", "default"),
     Setting("sampling:presence_penalty", "Presence penalty", "float", "client decides (engine: 0)",
             "Pushes the model away from words it already used.",
-            sampling_rec("0 with thinking, 1.5 without"), "default"),
+            "Leave unset for client control.", "default"),
     Setting("sampling:frequency_penalty", "Frequency penalty", "float", "client decides (engine: 0)",
             "Like presence penalty, scaled by how often a word was used."),
     Setting("sampling:repetition_penalty", "Repetition penalty", "float", "client decides (engine: 1 = off)",
-            "llama.cpp-style repeat penalty.", sampling_rec("1 in either mode"), "default"),
+            "llama.cpp-style repeat penalty.", "Leave unset for client control.", "default"),
     Setting("sampling:penalty_last_n", "Penalty window", "int", "client decides",
             "How many recent tokens the penalties look at.", advanced=True),
     Setting("sampling:seed", "Seed", "int", "random",
@@ -425,7 +433,8 @@ section(
             "default"),
     Setting("--batch-mtp", "Draft parallel replies", "choice", "off",
             "With parallel requests and a draft layer, guess ahead for each reply. Auto checks how often experts "
-            "are already in VRAM.", "Try auto for concurrent requests on one GPU. Leave off for a single chat.",
+            "are already in VRAM. PolyStrata’s Qwen4 guide uses on to draft across concurrent MTP requests.",
+            "Try auto for concurrent requests on one GPU. Leave off for a single chat.",
             choices=("off", "on", "auto"), models=QWEN35 + QWEN4),
     Setting("--batch-mtp-cap", "Parallel draft limit", "int", "0 = automatic",
             "Most requests that can guess ahead in one step.", advanced=True, models=QWEN35 + QWEN4),

@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QF
                              QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from schema import NOT_SHOWN, SECTIONS, SETUP_FLAGS  # noqa: E402
+from schema import NOT_SHOWN, QWEN4, QWEN4_SAMPLING, SECTIONS, SETUP_FLAGS  # noqa: E402
 from installer import NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, SetupRun, Welcome, interrupt, start_setup, venv_python  # noqa: E402
 from look import AMBER, GREEN, GREY, RED, Cards, style  # noqa: E402
 
@@ -373,6 +373,7 @@ def context(c):
                    if q.info["name"] == engine and q.info["memory_info"])
         ctx["ram_free_mib"] = (psutil.virtual_memory().available + held) >> 20
     if c and poly(c):
+        ctx["setup"] = parse_args(c.get("args_written"))[1]
         try:
             mtime = Path(c["exe"]).stat().st_mtime
         except (OSError, KeyError):
@@ -735,7 +736,7 @@ def open_in_file_explorer(path):
 
 class Row(QFrame):
     """One setting: name, control, reset; the explanation, default and recommendation fold out below it.
-    Highlighted when it differs from the default; a "Use recommended" button shows when it differs from that."""
+    Highlighted when it differs from the default; a suggested value button shows when it differs from that."""
 
     def __init__(self, s, on_change, ctx):
         super().__init__(objectName="row")
@@ -816,7 +817,7 @@ class Row(QFrame):
     def fold(self, on):
         self.info.setText("⌄" if on else "›")
         self.details.setVisible(on)
-        self.rec_lbl.setVisible(bool(self.t["rec"]) and (on or self.filtered))
+        self.rec_lbl.setVisible(bool(self.rec_lbl.text()) and (on or self.filtered))
 
     def apply(self, ctx):
         """Fill in the texts that depend on the machine and the model (schema fields may be functions of ctx)."""
@@ -850,20 +851,33 @@ class Row(QFrame):
                 w.blockSignals(False)
         elif s.kind not in ("flag", "noflag"):
             self.w.setPlaceholderText(str(d))
-        self.help_lbl.setText(self.t["help"] + f"<br><b>Default:</b> {d}.")
-        self.base_rec = self.t["rec"], self.t["rec_value"]
+        default = "Engine default" if s.key.startswith("--") else "Server default"
+        notes = [self.t["help"], f"<b>{default}</b> · {d}"]
+        self.reference = ""
+        if ctx.get("arch") in QWEN4 and s.key in QWEN4_SAMPLING:
+            self.reference = f"Qwen4 model card · {QWEN4_SAMPLING[s.key]}"
+        if s.key in ("--kv", "--max-context") and s.key in ctx.get("setup", {}):
+            self.reference = f"Last PolyStrata setup · {ctx['setup'][s.key]}"
+        self.help_lbl.setText("<br>".join(notes))
+        self.base_rec = self.t["rec"], self.t["rec_value"], "Studio"
         self.show_recommendation()
         self.set(None)
         self.changed()
 
     def show_recommendation(self, override=None):
-        self.t["rec"], self.t["rec_value"] = override or self.base_rec
-        self.rec_lbl.setText(f"Recommended: {self.t['rec']}" if self.t["rec"] else "")
+        self.t["rec"], self.t["rec_value"], self.source = override or self.base_rec
+        advice = f"{self.source} · {self.t['rec']}" if self.t["rec"] else ""
+        if self.reference:
+            advice = f"{self.reference}\n{advice}"
+        self.rec_lbl.setText(advice)
         self.fold(self.info.isChecked())
-        tip = f"<p><b>{self.s.label}</b></p><p>{self.help_lbl.text()}</p>" + (f"<p>Recommended: {self.t['rec']}</p>" if self.t["rec"] else "")
+        tip = f"<p><b>{self.s.label}</b></p><p>{self.help_lbl.text()}</p>"
+        if advice:
+            tip += "<p>" + advice.replace("\n", "<br>") + "</p>"
         self.title.setToolTip(tip)
         self.w.setToolTip(tip)
-        self.rec_btn.setToolTip(f"Recommended: {self.t['rec']}")
+        self.rec_btn.setText(f"Use {self.source} value")
+        self.rec_btn.setToolTip(advice)
         self.rec_btn.setVisible(self.off_rec())
 
     def get(self):
@@ -925,7 +939,7 @@ class Row(QFrame):
 
     def matches(self, text):
         t = text.lower()
-        return not t or any(t in str(x).lower() for x in (self.s.label, self.s.key, self.t["help"], self.t["rec"]))
+        return not t or any(t in str(x).lower() for x in (self.s.label, self.s.key, self.t["help"], self.rec_lbl.text()))
 
 
 class Section(QWidget):
@@ -1154,7 +1168,7 @@ class Manager(QWidget):
         self.only_changed = QCheckBox("Changed")
         self.off_count = 0
         self.only_off_rec = QCheckBox("Not recommended")
-        self.only_off_rec.setToolTip("Show settings with a specific recommended value that differs from yours.")
+        self.only_off_rec.setToolTip("Show differences from Studio or PolyStrata recommendations. Setup values are shown for reference.")
         self.describe = QCheckBox("Descriptions")
         for w in (self.search, self.advanced, self.only_changed, self.only_off_rec):
             (w.textChanged if w is self.search else w.toggled).connect(self.refilter)
@@ -1475,10 +1489,11 @@ class Manager(QWidget):
     def update_recommendations(self):
         rows = self.rows
 
-        def suggest(key, override=None):
+        def suggest(key, override=None, source="Studio"):
             row = rows[key]
-            if (row.t["rec"], row.t["rec_value"]) != (override or row.base_rec):
-                row.show_recommendation(override)
+            recommendation = (*override, source) if override else row.base_rec
+            if (row.t["rec"], row.t["rec_value"], row.source) != recommendation:
+                row.show_recommendation(recommendation)
 
         basin = rows["--basinkv"].get()
         suggest("--kv", ("Leave at fp16. BasinKV uses its own GPU and RAM formats.", "default") if basin else None)
@@ -1495,7 +1510,12 @@ class Manager(QWidget):
                 ("Off so the engine can use the shortlist.", "default") if screen else None)
         bias = any(r.w.validator().locale().toDouble(r.w.text())[0] > 0
                    for r in (rows["--cache-bias"], rows["--consensus-bias"]))
-        suggest("--cache-bias-from-rank", ("Protect the first two experts when applying a bias.", "2") if bias else None)
+        suggest("--cache-bias-from-rank", ("Protect the first two experts when applying a bias.", "2") if bias else None,
+                "PolyStrata")
+        if "--partial-window" in rows:
+            partial = rows["--partial-window"].get() not in (None, "0") and not rows["--window"].get()
+            suggest("--snap-dtype", ("Use fp16 or bf16 snapshots with a partial cache draft window.", "")
+                    if partial else None, "PolyStrata")
 
     def on_change(self):
         if self.loading or not hasattr(self, "discover"):

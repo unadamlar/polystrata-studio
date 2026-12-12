@@ -550,6 +550,8 @@ def typed(setting, text):
 
 
 def validate_settings(v):
+    if "--draft-vocab-file" in v and "--draft-vocab" in v:
+        raise ValueError("Choose either Draft word list or Draft vocabulary. Reset the other one.")
     if "--basinkv" in v:
         if v.get("--kv", "fp16") != "fp16" or int(v.get("--kv-resident", 0)) > 0:
             raise ValueError("For BasinKV, reset the conversation memory format and GPU token limit to their defaults.")
@@ -797,6 +799,9 @@ class Row(QFrame):
                                                                         or s.key in known)
         if s.key == "--batch-mtp" and known is not None and "--batch-mtp-max-seqs" not in known:
             self.fits = False  # older builds only understand the bare switch
+        if sys.platform == "darwin" and s.key in ("--draft-head-q4", "--draft-screen", "--kv-block-cache",
+                                                "--kv-block-stage-above", "--kv-resident"):
+            self.fits = False
         if s.key == "--hc-fp8" and (ctx.get("sm") or 0) < 8.9:
             self.fits = False
         if s.key in NEW_SERVER_KEYS:
@@ -815,16 +820,21 @@ class Row(QFrame):
                 w.blockSignals(False)
         elif s.kind not in ("flag", "noflag"):
             self.w.setPlaceholderText(str(d))
-        help_text = self.t["help"] + f"<br><b>Default:</b> {d}."
-        self.help_lbl.setText(help_text)
+        self.help_lbl.setText(self.t["help"] + f"<br><b>Default:</b> {d}.")
+        self.base_rec = self.t["rec"], self.t["rec_value"]
+        self.show_recommendation()
+        self.set(None)
+        self.changed()
+
+    def show_recommendation(self, override=None):
+        self.t["rec"], self.t["rec_value"] = override or self.base_rec
         self.rec_lbl.setText(f"Recommended: {self.t['rec']}" if self.t["rec"] else "")
         self.rec_lbl.setVisible(bool(self.t["rec"]))
-        tip = f"<p><b>{s.label}</b></p><p>{help_text}</p>" + (f"<p>Recommended: {self.t['rec']}</p>" if self.t["rec"] else "")
+        tip = f"<p><b>{self.s.label}</b></p><p>{self.help_lbl.text()}</p>" + (f"<p>Recommended: {self.t['rec']}</p>" if self.t["rec"] else "")
         self.title.setToolTip(tip)
         self.w.setToolTip(tip)
         self.rec_btn.setToolTip(f"Recommended: {self.t['rec']}")
-        self.set(None)          # the caller sets the model's own value: the last model's must not linger in the list
-        self.changed()
+        self.rec_btn.setVisible(self.off_rec())
 
     def get(self):
         """None = default (not stored), True = flag present, else the text."""
@@ -1401,6 +1411,31 @@ class Manager(QWidget):
                        self.only_off_rec.isChecked(), poly(self.selected()[1]))
         self.no_match.setVisible(bool(self.cfgs) and not any(sec.isVisibleTo(self.settings_w) for sec in self.sections))
 
+    def update_recommendations(self):
+        rows = self.rows
+
+        def suggest(key, override=None):
+            row = rows[key]
+            if (row.t["rec"], row.t["rec_value"]) != (override or row.base_rec):
+                row.show_recommendation(override)
+
+        basin = rows["--basinkv"].get()
+        suggest("--kv", ("Leave at fp16. BasinKV uses its own GPU and RAM formats.", "default") if basin else None)
+        blocked = basin or rows["--kv-whole"].get() or rows["--kv-resident"].get() not in (None, "0") or (
+            rows["--batch"].get() not in (None, "0"))
+        suggest("--kv-block-cache", ("Leave off with the selected memory or parallel settings.", "default")
+                if blocked else None)
+        disabled = rows["--no-draft"].get() or rows["--window"].get() == "1" or (
+            rows["--batch-mtp"].get() not in (None, "off") and not rows["--batch-mtp-max-seqs"].fits)
+        screen = rows["--draft-screen"].get()
+        vocab = rows["--draft-vocab"].get()
+        suggest("--draft-vocab-file", ("", "") if disabled or vocab or screen or not rows["--draft-head-q4"].fits else None)
+        suggest("--draft-head-q4", ("", "") if disabled else
+                ("Off so the engine can use the shortlist.", "default") if screen else None)
+        bias = any(r.w.validator().locale().toDouble(r.w.text())[0] > 0
+                   for r in (rows["--cache-bias"], rows["--consensus-bias"]))
+        suggest("--cache-bias-from-rank", ("Protect the first two experts when applying a bias.", "2") if bias else None)
+
     def on_change(self):
         if self.loading or not hasattr(self, "discover"):
             return
@@ -1411,6 +1446,7 @@ class Manager(QWidget):
             self.presets_btn.setEnabled(False)
             return
         self.presets_btn.setEnabled(True)
+        self.update_recommendations()
         n = sum(r.is_changed() for r in self.rows.values())
         engine = poly(self.selected()[1])
         m = sum(r.off_rec() and (engine or not k.startswith("--")) for k, r in self.rows.items())

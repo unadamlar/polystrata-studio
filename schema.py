@@ -59,6 +59,11 @@ def kv_formats(ctx):
                and "nvfp4" in (ctx.get("engine_flags") or {"nvfp4"}) else ()))
 
 
+def sampling_rec(qwen4):
+    return lambda ctx: "Leave unset for client control." + (
+        f" Qwen4 suggests {qwen4}." if ctx.get("arch") in QWEN4 else "")
+
+
 @dataclass
 class Setting:
     key: str
@@ -85,13 +90,11 @@ def section(title, *settings):
 section(
     "Context and conversation memory",
     Setting("--max-context", "Context length", "int", "8192 tokens", ctx_help,
-            "As long as your longest chats need. If long chats run out of memory, lower it or use q8_0 below."),
+            "Allow room for the prompt and reply. With a block cache, longer limits reserve more RAM at startup."),
     Setting("--kv", "Conversation memory format", "choice", "fp16",
-            "How the conversation's attention memory is stored on the GPU. fp16 is exact. q8_0 takes half the VRAM, "
-            "which leaves more room for the model itself; answers can differ very slightly. q4_0 is a quarter, "
-            "mainly for use with \"Conversation memory kept on GPU\" below. nvfp4 (Qwen4 on NVIDIA RTX 30 series or newer) "
-            "is about half of q8_0, not with BasinKV. Only the formats the engine takes for this model are listed.",
-            lambda ctx: "q8_0: half the memory of fp16, answers almost the same." if "q8_0" in kv_formats(ctx) else "",
+            "fp16 keeps full precision. q8_0 roughly halves VRAM use. q4_0 and nvfp4 use roughly a quarter. "
+            "Lower precision can change answers. BasinKV has separate format settings.",
+            lambda ctx: "Use q8_0 for a balance of memory and precision." if "q8_0" in kv_formats(ctx) else "",
             lambda ctx: "q8_0" if "q8_0" in kv_formats(ctx) else "", choices=kv_formats),
     Setting("--kv-whole", "Reserve full context at load", "flag", "off",
             "Takes VRAM for the whole context length at start instead of as the chat grows. Fewer surprises late in a "
@@ -103,8 +106,9 @@ section(
             "Leave unset unless VRAM runs out on long chats.", "default", models=QWEN35 + QWEN4),
     Setting("--kv-block-cache", "GPU cache size in blocks", "int", "off",
             "Qwen4 on CUDA or HIP. Keep conversation memory in RAM and cache this many blocks per layer on the GPU. "
-            "Try 4096. Use multiples of 32 from 1024 to 1048576. Incompatible with BasinKV and GPU token limits. "
-            "Full reservation and parallel requests disable it.", models=QWEN4),
+            "Use multiples of 32 from 1024 to 1048576. Incompatible with BasinKV and GPU token limits. "
+            "Full reservation and parallel requests disable it. The cache reserves RAM for the entire context at load.",
+            "Leave off for short chats. For one long chat, try 4096 blocks with context above 22,528 tokens.", models=QWEN4),
     Setting("--kv-block-stage-above", "Move long prompts to RAM after", "int", "1024 tokens",
             "With the block cache, move prompts this long to RAM after reading. 0 uses the cache from the start.",
             advanced=True, models=QWEN4),
@@ -150,23 +154,27 @@ section(
             "code and quoted text.", "Leave unset.", "default"),
     Setting("--draft-model", "External drafter", "text", "none (built-in draft layer)",
             "Path to a separate draft model, for models that have one (setup can download some with --drafter)."),
-    Setting("--draft-vocab", "Draft vocabulary", "int", "all of it",
+    Setting("--draft-vocab", "Draft vocabulary", "int",
+            lambda ctx: "131072 tokens" if ctx.get("arch") in QWEN35 + QWEN4 else "all of it",
             "The draft layer only guesses among the first N tokens of the vocabulary (0 = all).", advanced=True),
     Setting("--draft-vocab-file", "Draft word list", "text", "none",
-            lambda ctx: "The draft layer guesses among the tokens in this file. PolyStrata ships one with the 106,000 "
-            f"most common English and Chinese tokens: {ctx['draft_vocab']}. PolyStrata measured 4-6% faster writing "
-            "with it and \"Smaller draft head\" together, same answers. Not with \"Draft vocabulary\" or --batch-mtp.",
-            "PolyStrata's list, with \"Smaller draft head\".",
+            lambda ctx: f"PolyStrata ships an English and Chinese word list at {ctx['draft_vocab']}. "
+            "Use it instead of a numeric draft vocabulary. " +
+            ("Works with parallel drafting." if "--batch-mtp-max-seqs" in (ctx.get("engine_flags") or ())
+             else "Avoid combining with parallel drafting on older engines."),
+            lambda ctx: "Use the supplied list with Smaller draft head." if Path(ctx["draft_vocab"]).is_file() else "",
             lambda ctx: ctx["draft_vocab"] if Path(ctx["draft_vocab"]).is_file() else "", models=QWEN4),
     Setting("--draft-head-q4", "Smaller draft head", "flag", "off",
-            "The draft layer picks its guesses with a 4-bit copy of the model's last layer, which is faster and takes "
-            "less VRAM (about 120-145 MB). Same answers.", "On.", "on", models=QWEN4),
+            "Use 4-bit weights for guesses on CUDA or HIP. This takes about 117 MiB with the supplied list. "
+            "Native CUDA drafting can read the original weights directly, so switching this on can cost extra VRAM.",
+            "Try with the supplied list for speed. Leave off if VRAM is tight.", "on", models=QWEN4),
     Setting("--mtp-window", "MTP window", "int", "8 for Qwen4 with window ≥ 8, otherwise 4",
             "How many tokens the draft layer can check together, up to the draft window. Use 4 for the older behavior.",
-            advanced=True),
+            "Leave automatic so the engine can choose the window for this model.", "default", advanced=True),
     Setting("--leviathan", "Draft sampled replies (Leviathan)", "flag", "off",
             "Lets MTP, DMTP or DFlash2 guess ahead with temperature above zero. The model checks the guesses "
-            "to preserve the sampling distribution."),
+            "to preserve the sampling distribution.",
+            "Try for sampled replies. Leave off at temperature zero."),
     Setting("--no-stochastic-mtp", "Randomize MTP guesses", "noflag", "on with Leviathan",
             "Under Leviathan, draw guesses from the top 16 candidates. Turn off to guess only the most likely token.",
             advanced=True),
@@ -174,12 +182,12 @@ section(
             "Scales randomness for guesses under Leviathan. The final sampling temperature stays the same.", advanced=True),
     Setting("--draft-screen", "Shortlist draft words", "flag", "off",
             "On CUDA or HIP, screen candidates at 2 bits and score the shortlist again at full precision.",
-            advanced=True, models=QWEN4),
+            "Turn off Smaller draft head first. Clear Draft word list to screen the full vocabulary.", advanced=True, models=QWEN4),
     Setting("--draft-cache-boost", "Draft layer cache priority", "float", "1",
             "Multiply the draft layer’s priority for keeping experts in VRAM (1 to 16).", advanced=True),
     Setting("--snap-dtype", "Draft snapshot format", "choice", "f32",
             "fp16 and bf16 halve the VRAM used to roll back guesses, with less precision.",
-            choices=("f32", "fp16", "bf16"), advanced=True),
+            "Keep f32 unless draft snapshots use too much VRAM.", choices=("f32", "fp16", "bf16"), advanced=True),
     Setting("--dmtp", "Qwen4 DMTP folder", "text", "off",
             "Load a cascade drafter alongside native MTP. Pick the folder containing config.json and model.safetensors.",
             models=QWEN4),
@@ -226,7 +234,7 @@ section(
     Setting("--ram-experts-mib", "RAM held for the model", "int", "all of it if it fits, else free RAM minus 4 GB",
             "RAM for the parts of the model that don't fit on the GPU. Lower it to keep RAM for other programs: "
             "PolyStrata measured 3-14% slower replies with much less RAM held. -1 = all.",
-            "Leave unset. It already keeps 4 GB free.", "default"),
+            "Leave unset. When the model does not fit, the engine budgets for 4 GiB free.", "default"),
     Setting("--lock-experts", "Lock model in RAM", "flag", "off",
             "Stops the system from ever reclaiming that RAM. If the model takes most of the RAM, the desktop and "
             "other programs can run out and the whole machine can freeze, because locked memory can't be given back.",
@@ -297,11 +305,14 @@ section(
     Setting("--conversation-cache-min-free-mib", "Park only while RAM free", "int", "2560 MB",
             "Parking stops when free RAM drops below this.", advanced=True),
     Setting("--checkpoint-dtype", "Checkpoint format", "choice", "f32",
-            "bf16 halves the RAM for recurrent state, with less precision.", choices=("f32", "bf16"), advanced=True),
+            "bf16 halves the RAM for recurrent state, with less precision.",
+            "Keep f32 unless checkpoint RAM is limiting chat length.", choices=("f32", "bf16"), advanced=True),
     Setting("--park-checkpoints", "Checkpoints per parked chat", "int", "0 = all",
-            "Keep 2 to 64 per chat to save RAM. Shared prefixes are kept separately.", advanced=True),
+            "Keep 2 to 64 per chat to save RAM. Shared prefixes are kept separately.",
+            "Keep all unless parked chats use too much RAM.", advanced=True),
     Setting("--shared-prefix-mib", "Shared prompt cache (MiB)", "int", "0 = off",
-            "Reuse the start of prompts across requests, including parallel chats."),
+            "Reuse the start of prompts across requests, including parallel chats.",
+            "Use when requests share a long system prompt or tool definitions."),
     Setting("--shared-prefix-dir", "Saved prompt folder", "text", "off",
             "Keep shared prompts across restarts. Use a private folder and set a positive shared prompt budget."),
     Setting("--conversation-cache-dir", "Overflow folder for parked chats", "text", "off",
@@ -335,7 +346,7 @@ section(
             "long at low, or skip thinking at high when a task looks simple. off works differently: the server closes "
             "the thinking block before the model starts, so it answers right away. For a hard limit, use the "
             "thinking token cap below.",
-            "Leave unset (high).", "default", choices=("off", "low", "high", "xhigh")),
+            "Leave unset for normal thinking. Use off for direct replies.", "default", choices=("off", "low", "high", "xhigh")),
     Setting("cfg:reasoning_budget_tokens", "Thinking token cap", "int", "no cap",
             "A hard limit: the server cuts the thinking off after this many tokens, closes it with \"time to give my "
             "answer\", and lets the model answer.", ""),
@@ -349,25 +360,25 @@ section(
     Setting("cfg:reasoning_loop_recovery", "Repeated thinking", "choice", "off",
             "Stop the request, retry with a recovery instruction, or wrap up thinking and start the answer.",
             choices=("off", "stop", "recover", "wrap"), advanced=True),
-    Setting("sampling:temperature", "Temperature", "float", "client decides; greedy if it sends nothing",
-            "Randomness of word choice. 0 = always the most likely word. Setting a default here makes every request "
-            "that sends none sampled. For drafting with sampling, enable Leviathan on engines that support it.",
-            "Leave unset: the app you chat with sends its own, and the model's card lists the values its makers suggest.", "default"),
+    Setting("sampling:temperature", "Temperature", "float", "client decides, greedy with MTP if sampling is omitted",
+            "Zero picks the most likely word. Positive values add randomness when a request omits temperature. "
+            "For drafting with sampling, enable Leviathan on engines that support it.",
+            sampling_rec("1.0 with thinking, 0.7 without"), "default"),
     Setting("sampling:top_p", "Top P", "float", "client decides",
             "Only the most likely words that add up to this share are considered.",
-            "Leave unset: the app you chat with sends its own, and the model's card lists the values its makers suggest.", "default"),
+            sampling_rec("0.95 with thinking, 0.80 without"), "default"),
     Setting("sampling:top_k", "Top K", "int", "client decides",
             "Only the K most likely words are considered (0 = off; the engine keeps at most 64).",
-            "Leave unset: the app you chat with sends its own, and the model's card lists the values its makers suggest.", "default"),
+            sampling_rec("20 in either mode"), "default"),
     Setting("sampling:min_p", "Min P", "float", "client decides",
-            "Drops words less likely than this share of the top word.", "Leave unset: the app you chat with sends its own, and the model's card lists the values its makers suggest.", "default"),
+            "Drops words less likely than this share of the top word.", sampling_rec("0 in either mode"), "default"),
     Setting("sampling:presence_penalty", "Presence penalty", "float", "client decides (engine: 0)",
             "Pushes the model away from words it already used.",
-            "Leave unset: the app you chat with sends its own, and the model's card lists the values its makers suggest.", "default"),
+            sampling_rec("0 with thinking, 1.5 without"), "default"),
     Setting("sampling:frequency_penalty", "Frequency penalty", "float", "client decides (engine: 0)",
             "Like presence penalty, scaled by how often a word was used."),
     Setting("sampling:repetition_penalty", "Repetition penalty", "float", "client decides (engine: 1 = off)",
-            "llama.cpp-style repeat penalty.", "Leave unset: the app you chat with sends its own, and the model's card lists the values its makers suggest.", "default"),
+            "llama.cpp-style repeat penalty.", sampling_rec("1 in either mode"), "default"),
     Setting("sampling:penalty_last_n", "Penalty window", "int", "client decides",
             "How many recent tokens the penalties look at.", advanced=True),
     Setting("sampling:seed", "Seed", "int", "random",
@@ -414,7 +425,8 @@ section(
             "default"),
     Setting("--batch-mtp", "Draft parallel replies", "choice", "off",
             "With parallel requests and a draft layer, guess ahead for each reply. Auto checks how often experts "
-            "are already in VRAM.", choices=("off", "on", "auto"), models=QWEN35 + QWEN4),
+            "are already in VRAM.", "Try auto for concurrent requests on one GPU. Leave off for a single chat.",
+            choices=("off", "on", "auto"), models=QWEN35 + QWEN4),
     Setting("--batch-mtp-cap", "Parallel draft limit", "int", "0 = automatic",
             "Most requests that can guess ahead in one step.", advanced=True, models=QWEN35 + QWEN4),
     Setting("--batch-mtp-max-seqs", "Auto drafting request limit", "int", "2",

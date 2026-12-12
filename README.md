@@ -5,7 +5,7 @@ An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/Pol
 - install PolyStrata on a machine that doesn't have it yet;
 - download the models that fit the machine;
 - start, stop and switch models;
-- edit every engine and server setting;
+- edit engine and server settings;
 - keep PolyStrata up to date.
 
 ![Models and settings](screenshots/main.png)
@@ -30,7 +30,8 @@ An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/Pol
   - the download is checked against the checksums Hugging Face lists, and continues where it stopped if interrupted;
   - the files go to `community/<owner>--<repo>/` in the model folder, and PolyStrata's setup installs them with `--custom-gguf`.
 - **Run models.** Start, stop and switch models. Models run as a systemd user service (`systemctl --user status polystrata`), or as a background process where there is no systemd (and on Windows) that keeps running when the app closes. The app also sees a server that was started outside it, and shows which model is loaded and whether it is busy. The server log is underneath.
-- **Settings.** Every engine and server setting is explained, with its default and a recommendation where there is one, and is highlighted when changed. There is a search box, plus filters for advanced settings (internal tuning, sub-settings and troubleshooting switches) and changed settings. Defaults that depend on the machine (CPU threads, VRAM left free, the context the model file allows) are worked out for the machine and the selected model. Settings that only some models have show only for those models, and only the conversation memory formats the selected model and graphics card take are offered.
+- **Settings.** Each setting is explained, with its default and a recommendation where there is one, and is highlighted when changed. There is a search box, plus filters for advanced settings (internal tuning, sub-settings and troubleshooting switches) and changed settings. Defaults that depend on the machine (CPU threads, VRAM left free, the context the model file allows) are worked out for the machine and the selected model. Settings that only some models have show only for those models, and only the conversation memory formats the selected model and graphics card take are offered.
+- **Drafting and caching.** On supported engines, enable Leviathan to draft replies above temperature zero or use automatic drafting for parallel requests. For long chats, Qwen4 can keep a block cache on the GPU. Shared prompts and parked chats can persist on disk. Use private folders because these files contain conversation data.
 - **Restart to apply.** PolyStrata reads a model's settings when it starts. While that model is running, a bar above its settings says when the settings on screen, or saved since it started, aren't in use yet, with a button that saves and restarts it.
 - **Presets.** The Presets button saves the settings you changed to a JSON file (in `~/.config/polystrata/presets/` by default), and loads one: it puts a preset's settings on screen for the selected model, every other setting back to its default, ready to save. Settings the model doesn't have, and values that don't fit, are left out, and the app says which. The API key and extra model names are never put in a preset. The files are plain JSON, so you can edit or share them.
 - **Model info.** Name, architecture, size, experts, layers, quantization, the file's suggested sampling settings and its licence, read from the GGUF file.

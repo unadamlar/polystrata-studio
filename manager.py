@@ -356,11 +356,17 @@ def context(c):
            "draft_vocab": str(TERM / "data" / "draft_vocab.bin"), "sm": nvidia_sm(int((c or {}).get("gpu") or 0))}
     if (mem := gpu_memory(int((c or {}).get("gpu") or 0))):
         ctx["vram_mib"] = mem[1]
+    try:
+        server = (TERM / "serve/server.py").read_bytes()
+    except OSError:
+        server = b""
+    ctx["server_keys"] = {k for k in NEW_SERVER_KEYS if k[4:].encode() in server}
+    ctx["auto_effort"] = b"def effective_effort_position(" in server
     if c and (m := model_path(c)):
         files = [f for f in shards(m) if f.is_file()]
         ctx["model_mib"] = sum(f.stat().st_size for f in files) >> 20
         ctx["model_ctx"] = gguf_value(m, ".context_length") if files else None
-        ctx["arch"] = gguf_value(m, "general.architecture") if files else None
+        ctx["arch"] = gguf_value(m, "general.architecture") if files else c.get("arch")
         # free RAM as the engine sees it at load: what's free now plus what a running engine holds
         engine = Path(c.get("exe", "strata-poly")).name
         held = sum(q.info["memory_info"].rss for q in psutil.process_iter(["name", "memory_info"])
@@ -467,27 +473,49 @@ def vision_section(c, encoder, t):
     return v
 
 
+NEW_SERVER_KEYS = {"cfg:script_filter", "cfg:thinking_max_codeblocks", "cfg:max_active_decode",
+                   "cfg:decode_quantum", "cfg:degenerate_loop_guard", "cfg:reasoning_loop_recovery"}
+BARE_VALUES = {"--batch-mtp": "on", "--kv-block-cache": "4096"}
+# The server also accepts these engine options as top-level configuration.
+CONFIG_ALIASES = {k: k[2:].replace("-", "_") for k in ALL if k.startswith(
+    ("--conversation-cache-disk-", "--conversation-cache-prefault-", "--shared-prefix-", "--conversation-cache-dir",
+     "--prefill-cache-bias", "--prefill-prefetch", "--pool-uncached", "--ram-experts-mib"))}
+
+
 def parse_args(args, known=True):
     """(setup-written flags, {flag: value or True}, other flags) of a config's "args". known=False: no flag is one
     of the settings list's (another engine's config)."""
-    a, setup, vals, other, i = [str(x) for x in args], [], {}, [], 0
-    while i < len(a):
-        s = ALL.get(a[i]) if known else None
-        n = (1 if s.kind in ("flag", "noflag") else 2) if s else (2 if i + 1 < len(a) and not a[i + 1].startswith("--") else 1)
-        chunk = a[i:i + n]
-        if a[i] in SETUP_FLAGS:
+    setup, vals, other = [], {}, []
+    for chunk in groups(args):
+        key = chunk[0]
+        if known and key.startswith("--batch-mtp="):
+            key, mode = key.split("=", 1)
+            chunk = [key, mode]
+        if key in SETUP_FLAGS:
             setup += chunk
-        elif s:
-            vals[a[i]] = True if n == 1 else (chunk[1] if len(chunk) > 1 else "")
+        elif known and key in ALL:
+            if ALL[key].kind in ("flag", "noflag"):
+                vals[key] = True
+                other += chunk[1:]
+            else:
+                vals[key] = chunk[1] if len(chunk) > 1 else BARE_VALUES.get(key, "")
+                other += chunk[2:]
         else:
             other += chunk
-        i += n
     return setup, vals, other
 
 
 def stored_value(cfg, key, vals):
     """A setting's value as the row shows it: None (default), True (a flag), or text."""
     if key.startswith("--"):
+        name = CONFIG_ALIASES.get(key)
+        if name and cfg.get(name) is not None and poly(cfg):
+            override = key.startswith("--shared-prefix-") or key == "--conversation-cache-dir" or (
+                key == "--conversation-cache-disk-mib" and cfg.get("conversation_cache_dir") and isinstance(cfg[name], int) and cfg[name] > 0)
+            if key not in vals or override:
+                if ALL[key].kind == "flag":
+                    return True if cfg[name] is True else None
+                return str(cfg[name])
         return vals.get(key)
     if key.startswith("sampling:"):
         v = (cfg.get("sampling") or {}).get(key.split(":", 1)[1])
@@ -495,6 +523,10 @@ def stored_value(cfg, key, vals):
         v = cfg.get(key.split(":", 1)[1])
     if v is None:
         return None
+    if key == "cfg:decode_quantum" and str(v).lower() in ("off", "none"):
+        return "0"
+    if key == "cfg:reasoning_loop_recovery" and v is True:
+        return "recover"
     if isinstance(v, bool):
         return "on" if v else "off"
     if isinstance(v, list):
@@ -504,6 +536,8 @@ def stored_value(cfg, key, vals):
 
 def typed(setting, text):
     """Text from a row, as the config stores it."""
+    if setting.key == "cfg:reasoning_loop_recovery" and text == "off":
+        return False
     if setting.kind == "cbool":
         return text == "on"
     if setting.key == "cfg:aliases":
@@ -513,6 +547,52 @@ def typed(setting, text):
     if setting.kind == "float":
         return float(text)
     return text
+
+
+def validate_settings(v):
+    if "--basinkv" in v:
+        if v.get("--kv", "fp16") != "fp16" or int(v.get("--kv-resident", 0)) > 0:
+            raise ValueError("For BasinKV, reset the conversation memory format and GPU token limit to their defaults.")
+    elif v.get("--basinkv-hot-quant", "fp16") != "fp16" or "--basinkv-qsa" in v:
+        raise ValueError("Enable BasinKV before changing its GPU format or using the QSA index.")
+    if "--kv-block-cache" in v:
+        blocks = int(v["--kv-block-cache"])
+        if not 1024 <= blocks <= 1048576 or blocks % 32:
+            raise ValueError("Use 1024 to 1048576 GPU cache blocks, in multiples of 32.")
+        if "--basinkv" in v or int(v.get("--kv-resident", 0)) > 0:
+            raise ValueError("Turn off BasinKV and reset the GPU token limit before using the block cache.")
+    elif "--kv-block-stage-above" in v:
+        raise ValueError("Set the GPU cache size in blocks first.")
+    if "--shared-prefix-dir" in v and int(v.get("--shared-prefix-mib", 0)) <= 0:
+        raise ValueError("Set a positive shared prompt cache size before choosing a folder.")
+    if "--conversation-cache-dir" in v:
+        ram = v.get("--conversation-cache-mib", "0")
+        if ram != "auto" and int(ram) <= 0:
+            raise ValueError("Set parked conversations RAM to auto or a positive size before choosing an overflow folder.")
+    elif "--conversation-cache-disk-dir" not in v and int(v.get("--conversation-cache-disk-mib", 0)) > 0:
+        raise ValueError("Choose a chat cache folder before setting a disk budget.")
+    for key in ("--conversation-cache-disk-mib", "--conversation-cache-disk-queue-mib",
+                "--conversation-cache-disk-min-tokens", "--conversation-cache-prefault-mib",
+                "--shared-prefix-mib", "--kv-block-stage-above", "--draw-temp"):
+        if float(v.get(key, 0)) < 0:
+            raise ValueError(f"{ALL[key].label} must be zero or more.")
+    if "--conversation-cache-dir" in v and int(v.get("--conversation-cache-disk-mib", 1)) <= 0:
+        raise ValueError("Use a positive disk budget for the overflow folder.")
+    if float(v.get("--consensus-bias", 0)) > 0 and int(v.get("--cache-bias-from-rank", 0)) < 1:
+        raise ValueError("Protect at least one top expert before preferring experts shared by requests.")
+    for key, low, high in (("--batch-mtp-max-seqs", 1, 16), ("--batch-mtp-min-hit", 0, 1),
+                           ("--draft-cache-boost", 1, 16), ("--prefill-cache-bias", 0, 16),
+                           ("--park-checkpoints", 2, 64), ("--prefill-cache-bias-max", 32, 1048576),
+                           ("cfg:decode_quantum", 8, 4096)):
+        if key in v and not low <= float(v[key]) <= high:
+            zero = key in ("--park-checkpoints", "--prefill-cache-bias-max", "cfg:decode_quantum")
+            if not zero or int(v[key]) != 0:
+                raise ValueError(f"{ALL[key].label} must be {'0 or ' if zero else ''}{low} to {high}.")
+    cap = v.get("cfg:max_active_decode", "off").lower()
+    if cap not in ("auto", "off", "none") and not (cap.isdecimal() and 0 <= int(cap) <= 1024):
+        raise ValueError("Simultaneous writers accepts auto, off or 0 to 1024.")
+    if int(v.get("cfg:thinking_max_codeblocks", 0)) < 0:
+        raise ValueError("The thinking code block limit must be zero or more.")
 
 
 # ---- the server: a systemd user service, so it outlives this window and an OOM kill hits only it; without systemd a
@@ -715,6 +795,12 @@ class Row(QFrame):
         known = ctx.get("engine_flags")
         self.fits = (not s.models or ctx.get("arch") in s.models) and (known is None or not s.key.startswith("--")
                                                                         or s.key in known)
+        if s.key == "--batch-mtp" and known is not None and "--batch-mtp-max-seqs" not in known:
+            self.fits = False  # older builds only understand the bare switch
+        if s.key == "--hc-fp8" and (ctx.get("sm") or 0) < 8.9:
+            self.fits = False
+        if s.key in NEW_SERVER_KEYS:
+            self.fits = s.key in ctx.get("server_keys", ())
         d = self.t["default"]
         if s.kind in ("choice", "cbool"):     # refilled: a value set() added for the last model must not linger
             self.w.blockSignals(True)
@@ -1023,7 +1109,8 @@ class Manager(QWidget):
             toggles.addWidget(w)
         toggles.addStretch()
         self.summary = QLabel(objectName="muted", wordWrap=True)
-        self.sections = [Section(t, ss, self.on_change, context(None)) for t, ss in SECTIONS]
+        initial = context(None)
+        self.sections = [Section(t, ss, self.on_change, initial) for t, ss in SECTIONS]
         self.rows = {r.s.key: r for sec in self.sections for r in sec.rows}
         body = QVBoxLayout()
         body.setContentsMargins(0, 0, 6, 0)
@@ -1347,12 +1434,20 @@ class Manager(QWidget):
         c = json.loads(json.dumps(c))                 # edit a copy: a refused save leaves the loaded config as it was
         try:
             other = shlex.split(self.other.toPlainText())
+            validate_settings({k: value for k, r in self.rows.items() if (value := r.get()) is not None})
             setup, _, _ = parse_args(effective_args(c), poly(c))
             args, sampling = list(setup), dict(c.get("sampling") or {})
             for key, r in self.rows.items():
                 v = r.get()
                 if key.startswith("--"):
-                    if v is True:
+                    name = CONFIG_ALIASES.get(key)
+                    if name in c and poly(c):
+                        if v is None:
+                            if c[name] is not False:
+                                c.pop(name)
+                        else:
+                            c[name] = typed(r.s, v)
+                    elif v is True or (key in BARE_VALUES and v == BARE_VALUES[key]):
                         args.append(key)
                     elif v is not None:
                         args += [key, v]
@@ -1417,6 +1512,9 @@ class Manager(QWidget):
             preset = json.loads(Path(path).read_text())
             vals = preset["settings"]
             assert isinstance(vals, dict)
+            # Older presets kept newly supported settings in the free-text box.
+            setup, flags, other = parse_args(shlex.split(str(preset.get("other_flags") or "")))
+            vals = {**flags, **vals}
         except (OSError, ValueError, KeyError, TypeError, AssertionError):
             QMessageBox.warning(self, "PolyStrata", f"{Path(path).name} isn't a preset: it has no \"settings\" section.")
             return
@@ -1446,7 +1544,7 @@ class Manager(QWidget):
             if v is not None and not ok:
                 skipped.append(k)
         if engine:
-            self.other.setPlainText(str(preset.get("other_flags") or ""))
+            self.other.setPlainText(flag_lines(setup + other))
         self.loading = False
         self.on_change()
         self.summary.setText(self.summary.text() + f"  Loaded {Path(path).name}.")

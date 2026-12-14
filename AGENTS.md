@@ -1,0 +1,1 @@
+For a general request like “do an update” in this repo, use [update-polystrata](.agents/skills/update-polystrata/SKILL.md). Honor narrower requests such as checking for updates or updating a specific file.

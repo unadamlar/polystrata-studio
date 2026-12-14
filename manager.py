@@ -106,11 +106,24 @@ def groups(args):
     return out
 
 
+def by_flag(args):
+    out = {}
+    for group in groups(args):
+        out.setdefault(group[0], []).extend(group)
+    return out
+
+
 def effective_args(c):
-    """"args" with "user_args" on top: what the server actually starts the engine with."""
-    user = groups(c.get("user_args"))
-    mine = {g[0] for g in user}
-    return [t for g in groups(c["args"]) if g[0] not in mine for t in g] + [t for g in user for t in g]
+    """Match strata_control.user_args.capture: hand edits since setup win over saved overrides."""
+    user = by_flag(c.get("user_args"))
+    if isinstance(c.get("args_written"), list):
+        current, written = by_flag(c["args"]), by_flag(c["args_written"])
+        for flag, values in current.items():
+            if written.get(flag) != values:
+                user[flag] = values
+        for flag in written.keys() - current.keys():
+            user.pop(flag, None)
+    return [t for g in groups(c["args"]) if g[0] not in user for t in g] + [t for g in user.values() for t in g]
 
 
 def model_path(c):
@@ -335,7 +348,7 @@ def run_engine_help(c):
 def engine_flags(c_json, mtime):
     """The flags the installed engine's --help names (None if it didn't run): settings it lacks are hidden.
     Cached per engine file and its modification time."""
-    flags = frozenset(re.findall(r"--[a-z0-9][a-z0-9-]*|nvfp4", run_engine_help(json.loads(c_json))))
+    flags = frozenset(re.findall(r"--[a-z0-9][a-z0-9-]*|nvfp4|int8k", run_engine_help(json.loads(c_json))))
     return flags if "--model" in flags else None      # its usage text (exit code 2), not an error
 
 
@@ -482,12 +495,15 @@ def vision_section(c, encoder, t):
 
 
 NEW_SERVER_KEYS = {"cfg:script_filter", "cfg:thinking_max_codeblocks", "cfg:max_active_decode",
-                   "cfg:decode_quantum", "cfg:degenerate_loop_guard", "cfg:reasoning_loop_recovery"}
+                   "cfg:decode_quantum", "cfg:degenerate_loop_guard", "cfg:reasoning_loop_recovery", "cfg:preserve_thinking"}
 BARE_VALUES = {"--batch-mtp": "on", "--kv-block-cache": "4096"}
+FLAG_ALIASES = {"--slots": "--batch", "--kv-sparse": "--basinkv", "--dflash2": "--draft-model"}
+SAMPLING_ALIASES = {"repetition_penalty": "repeat_penalty", "penalty_last_n": "repeat_last_n"}
+BASIN_KEYS = {"--basinkv-resident", "--basinkv-cap", "--basinkv-index", "--basinkv-kv-quant", "--basinkv-alpha", "--basinkv-beta"}
 # The server also accepts these engine options as top-level configuration.
-CONFIG_ALIASES = {k: k[2:].replace("-", "_") for k in ALL if k.startswith(
+CONFIG_ALIASES = {k: k[2:].replace("-", "_") for k in ALL if k in BASIN_KEYS or k == "--basinkv" or k.startswith(
     ("--conversation-cache-disk-", "--conversation-cache-prefault-", "--shared-prefix-", "--conversation-cache-dir",
-     "--prefill-cache-bias", "--prefill-prefetch", "--pool-uncached", "--ram-experts-mib"))}
+     "--prefill-cache-bias", "--prefill-prefetch", "--pool-uncached", "--ram-experts-mib", "--pin-dir", "--pin-cache-mib"))}
 
 
 def parse_args(args, known=True):
@@ -495,9 +511,7 @@ def parse_args(args, known=True):
     of the settings list's (another engine's config)."""
     setup, vals, other = [], {}, []
     for chunk in groups(args):
-        key = chunk[0]
-        if known and key == "--slots":
-            key = "--batch"
+        key = FLAG_ALIASES.get(chunk[0], chunk[0]) if known else chunk[0]
         if known and key in ("--loop-bf16", "--no-loop-bf16"):
             vals["--loop-bf16"] = "on" if key == "--loop-bf16" else "off"
             continue
@@ -524,6 +538,14 @@ def stored_value(cfg, key, vals):
         value = (cfg.get("env") or {}).get(key[4:])
         return None if value is None else "on" if str(value) == "1" else "off"
     if key.startswith("--"):
+        if key == "--no-draft" and poly(cfg):
+            mode = str(cfg.get("drafting")).strip().lower()
+            if cfg.get("mtp") is False or mode == "off":
+                return True
+            if mode == "mtp":
+                return None
+        if key in BASIN_KEYS and cfg.get("basinkv") is not True:
+            return vals.get(key)
         if key == "--batch" and key not in vals and poly(cfg):
             parallel = cfg.get("parallel")
             return str(parallel) if isinstance(parallel, int) and parallel > 1 else None
@@ -537,7 +559,10 @@ def stored_value(cfg, key, vals):
                 return str(cfg[name])
         return vals.get(key)
     if key.startswith("sampling:"):
-        v = (cfg.get("sampling") or {}).get(key.split(":", 1)[1])
+        block, name = cfg.get("sampling") or {}, key.split(":", 1)[1]
+        v = block.get(name)
+        if v is None and name in SAMPLING_ALIASES:
+            v = block.get(SAMPLING_ALIASES[name])
     else:
         v = cfg.get(key.split(":", 1)[1])
     if v is None:
@@ -571,14 +596,23 @@ def typed(setting, text):
 
 
 def validate_settings(v, arch=None):
-    max_batch = 15 if arch in INKLING else 16
-    if not 0 <= int(v.get("--batch", 0)) <= max_batch:
-        raise ValueError(f"Parallel requests must be 0 to {max_batch} for this model.")
+    if int(v.get("--max-context", 8192)) < 16:
+        raise ValueError("Context length must be at least 16 tokens.")
+    if not 0 < float(v.get("sampling:top_p", 1)) <= 1:
+        raise ValueError("Top P must be greater than 0 and at most 1.")
+    for key in ("sampling:seed", "sampling:repetition_penalty"):
+        if float(v.get(key, 1)) <= 0:
+            raise ValueError(f"{ALL[key].label} must be positive.")
     if "--draft-vocab-file" in v and "--draft-vocab" in v:
         raise ValueError("Choose either Draft word list or Draft vocabulary. Reset the other one.")
     if "--basinkv" in v:
         if v.get("--kv", "fp16") != "fp16" or int(v.get("--kv-resident", 0)) > 0:
             raise ValueError("For BasinKV, reset the conversation memory format and GPU token limit to their defaults.")
+        resident = int(v.get("--basinkv-resident", 2048))
+        if resident < 256 or resident % 256:
+            raise ValueError("BasinKV needs at least 256 tokens on the GPU, in multiples of 256.")
+        if arch in INKLING and "--draft-model" in v:
+            raise ValueError("Inkling 2 cannot use an external drafter with BasinKV. Clear External drafter first.")
     elif v.get("--basinkv-hot-quant", "fp16") != "fp16" or "--basinkv-qsa" in v:
         raise ValueError("Enable BasinKV before changing its GPU format or using the QSA index.")
     if "--kv-block-cache" in v:
@@ -591,13 +625,20 @@ def validate_settings(v, arch=None):
         raise ValueError("Set the GPU cache size in blocks first.")
     if "--shared-prefix-dir" in v and int(v.get("--shared-prefix-mib", 0)) <= 0:
         raise ValueError("Set a positive shared prompt cache size before choosing a folder.")
+    ram = v.get("--conversation-cache-mib", "0")
+    if ram != "auto" and (not ram.isdecimal() or int(ram) > 1 << 24):
+        raise ValueError("Set parked conversations RAM to auto or a whole number from 0 to 16777216 MiB.")
     if "--conversation-cache-dir" in v:
-        ram = v.get("--conversation-cache-mib", "0")
-        if ram != "auto" and int(ram) <= 0:
+        if ram != "auto" and int(ram) == 0:
             raise ValueError("Set parked conversations RAM to auto or a positive size before choosing an overflow folder.")
     elif "--conversation-cache-disk-dir" not in v and int(v.get("--conversation-cache-disk-mib", 0)) > 0:
         raise ValueError("Choose a chat cache folder before setting a disk budget.")
-    for key in ("--conversation-cache-disk-mib", "--conversation-cache-disk-queue-mib",
+    if float(v.get("--basinkv-alpha", -1)) > 1:
+        raise ValueError("BasinKV Quest radius weight must be at most 1. Negative values select automatic mode.")
+    for key in ("sampling:temperature", "sampling:top_k", "sampling:presence_penalty", "sampling:frequency_penalty",
+                "sampling:penalty_last_n", "--basinkv-beta", "--prompt-cache", "--prompt-cache-every",
+                "--conversation-cache-min-tokens", "--conversation-cache-min-free-mib",
+                "--conversation-cache-disk-mib", "--conversation-cache-disk-queue-mib",
                 "--conversation-cache-disk-min-tokens", "--conversation-cache-prefault-mib",
                 "--shared-prefix-mib", "--kv-block-stage-above", "--draw-temp"):
         if float(v.get(key, 0)) < 0:
@@ -606,7 +647,10 @@ def validate_settings(v, arch=None):
         raise ValueError("Use a positive disk budget for the overflow folder.")
     if float(v.get("--consensus-bias", 0)) > 0 and int(v.get("--cache-bias-from-rank", 0)) < 1:
         raise ValueError("Protect at least one top expert before preferring experts shared by requests.")
-    for key, low, high in (("--batch-mtp-max-seqs", 1, 16), ("--batch-mtp-min-hit", 0, 1),
+    for key, low, high in (("--batch", 0, 15 if arch in INKLING else 16), ("--prompt-batch", 1, 4096),
+                           ("--window", 0, 8), ("--expert-swaps", -1, 256), ("sampling:min_p", 0, 1),
+                           ("--basinkv-cap", 1, 64), ("--conversation-cache-slots", 0, 1024),
+                           ("--batch-mtp-max-seqs", 1, 16), ("--batch-mtp-min-hit", 0, 1),
                            ("--draft-cache-boost", 1, 16), ("--prefill-cache-bias", 0, 16),
                            ("--park-checkpoints", 2, 64), ("--prefill-cache-bias-max", 32, 1048576),
                            ("cfg:decode_quantum", 8, 4096)):
@@ -1580,8 +1624,19 @@ class Manager(QWidget):
         suggest(INKLING_BELL, ("Leave off for normal use. GPU scheduling is experimental.",
                                "off" if rows[INKLING_BELL].get() == "on" else ""), "PolyStrata")
         blocked = basin or rows["--kv-whole"].get() or rows["--kv-resident"].get() not in (None, "0") or parallel
-        suggest("--kv-block-cache", ("Leave off with the selected memory or parallel settings.", "default")
-                if blocked else None)
+        blocks = rows["--kv-block-cache"].get() or ""
+        length = rows["--max-context"].get() or "8192"
+        cache_tip = None
+        if blocked:
+            cache_tip = ("Leave off with the selected memory or parallel settings.", "default")
+        elif blocks.isdecimal() and length.isdecimal():
+            # The engine reserves a 4096-token ring and 512 extra four-token blocks.
+            limit = 4096 + 4 * (int(blocks) + 512)
+            if int(length) <= limit:
+                cache_tip = (f"The engine disables this cache at context lengths up to {limit:,} tokens.", "default")
+        suggest("--kv-block-cache", cache_tip)
+        suggest("--kv-block-stage-above", ("Reset the prompt threshold when the block cache is off.", "default")
+                if not blocks else None)
         disabled = rows["--no-draft"].get() or rows["--window"].get() == "1" or (
             rows["--batch-mtp"].get() not in (None, "off") and not rows["--batch-mtp-max-seqs"].fits)
         screen = rows["--draft-screen"].get()
@@ -1636,6 +1691,7 @@ class Manager(QWidget):
             validate_settings({k: value for k, r in self.rows.items() if (value := r.get()) is not None}, self.arch)
             setup, flags, _ = parse_args(effective_args(c), poly(c))
             args, sampling = list(setup), dict(c.get("sampling") or {})
+            basin_config = c.get("basinkv") is True
             for key, r in self.rows.items():
                 v = r.get()
                 if key == INKLING_BELL:
@@ -1651,16 +1707,36 @@ class Manager(QWidget):
                     if v is not None:
                         args.append(key if v == "on" else "--no-loop-bf16")
                     continue
+                if key == "--no-draft" and poly(c):
+                    if v == self.loaded[0][key]:
+                        v = flags.get(key)
+                    elif not v:
+                        c.pop("mtp", None)
+                        if str(c.get("drafting")).strip().lower() == "off":
+                            c.pop("drafting")
+                    elif str(c.get("drafting")).strip().lower() == "mtp":
+                        c.pop("drafting")
                 if key == "--batch" and poly(c) and "parallel" in c and key not in flags:
                     if v != self.loaded[0][key]:
                         c["parallel"] = max(1, int(v or 1))
                     continue
                 if key.startswith("--"):
                     name = CONFIG_ALIASES.get(key)
-                    if name in c and poly(c):
+                    if key in BASIN_KEYS and not basin_config:
+                        name = None
+                    # A directory supplied by the server arrives after the engine validates command-line budgets.
+                    use_config = name in c
+                    if key == "--conversation-cache-disk-mib":
+                        if self.rows["--conversation-cache-dir"].get() and not c.get("conversation_cache_dir"):
+                            use_config = False
+                            if poly(c):
+                                c.pop(name, None)
+                        elif c.get("conversation_cache_disk_dir"):
+                            use_config = True
+                    if use_config and poly(c):
                         if v is None:
-                            if c[name] is not False:
-                                c.pop(name)
+                            if c.get(name) is not False:
+                                c.pop(name, None)
                         else:
                             c[name] = typed(r.s, v)
                     elif v is True or (key in BARE_VALUES and v == BARE_VALUES[key]):
@@ -1670,6 +1746,8 @@ class Manager(QWidget):
                     continue
                 name = key.split(":", 1)[1]
                 target = sampling if key.startswith("sampling:") else c
+                if target is sampling and name in SAMPLING_ALIASES:
+                    sampling.pop(SAMPLING_ALIASES[name], None)
                 if v is None:
                     target.pop(name, None)
                 else:
@@ -1682,8 +1760,8 @@ class Manager(QWidget):
         # what differs from setup's last write, so it never overrides what was saved here
         written = c.get("args_written")
         if isinstance(written, list):
-            was = {g[0]: g for g in groups(written)}
-            user = [t for g in groups(c["args"]) if was.get(g[0]) != g for t in g]
+            was = by_flag(written)
+            user = [t for k, g in by_flag(c["args"]).items() if was.get(k) != g for t in g]
         else:
             user = []
         if user:

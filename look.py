@@ -27,6 +27,7 @@ def icon(name, colour="#c4c6c7"):
         "reset": "M4 10a8 8 0 1 1 1 7M4 4v6h6",
         "right": "M9 6l6 6-6 6",
         "down": "M6 9l6 6 6-6",
+        "up": "M6 15l6-6 6 6",
     }
     fill = colour if name in ("start", "stop") else "none"
     pix = QPixmap()
@@ -47,17 +48,18 @@ class Strata(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.scale(self.width() / 460, 1)
-        for i in range(23):
-            t = i / 22
+        p.scale(self.width() / 460, self.height() / 104)
+        lines = min(22, self.height() // 4)
+        for i in range(lines + 1):
+            t = i / lines
             path = QPainterPath()
             path.moveTo(-2, 55 + 31 * t)
             path.cubicTo(64, 54 + 42 * t, 89, 8 + 85 * t, 158, 36 + 32 * t)
             path.cubicTo(249, 73 - 17 * t, 258, 59 - 26 * t, 333, 21 + 40 * t)
             path.cubicTo(394, -10 + 109 * t, 413, 44 + 17 * t, 462, 22 + 60 * t)
             colour = QColor(ACCENT)
-            colour.setAlpha(245 - 8 * i)
-            p.setPen(QPen(colour, 1))
+            colour.setAlpha(int(245 - 176 * t))
+            p.setPen(QPen(colour, 0))
             p.drawPath(path)
 
 
@@ -91,6 +93,8 @@ QLabel#title { font-size: 17pt; font-weight: 650; color: #faf8f2; }
 QLabel#muted, QLabel#help, QLabel#flag, QLabel#file { color: #aeb1b2; }
 QLabel#flag, QLabel#file, QLabel#meter { font-family: "MONO"; font-size: 8.5pt; }
 QLabel#meter { color: #d3d5d3; }
+QLabel#modelTitle { font-size: 15pt; font-weight: 650; color: #faf8f2; }
+QLabel#updateNote { color: #aeb1b2; font-size: 9pt; }
 QLabel#rec { color: GREEN; }
 QLabel#badge { color: #ed996e; font-size: 8.5pt; padding-right: 10px; }
 QLabel#chip { background: #8c9093; border-radius: 4px; }
@@ -128,7 +132,7 @@ QPushButton#flat:disabled { color: #747779; }
 QPushButton#nav { font-weight: 600; }
 QPushButton#nav:checked { background: #303234; color: #ffab80; }
 QPushButton#small { padding: 4px 9px; font-size: 9pt; }
-QPushButton#userec { background: transparent; border: none; color: GREEN; padding: 3px 4px; font-size: 8.5pt; }
+QPushButton#userec { background: transparent; border: none; color: GREEN; padding: 2px 0; font-size: 8.5pt; }
 QPushButton#userec:hover { background: #294239; }
 QPushButton#linkbtn { background: transparent; border: none; color: #ff9a68; padding: 5px 6px; font-size: 9pt; }
 QPushButton#linkbtn:hover, QPushButton#linkbtn:checked { background: #422f25; }
@@ -162,12 +166,14 @@ QFrame#problem, QLabel#problemtext { background: #412424; border-left: 3px solid
 QFrame#recbox { border-left: 3px solid ACCENT; background: #2b2826; }
 QFrame#restartbox { background: #382f22; border-left: 3px solid AMBER; }
 QTreeWidget { background: #17191a; border: 1px solid #343638; outline: none; }
-QTreeWidget::item { padding: 9px 5px; border: none; }
+QTreeWidget::item { padding: 4px 5px; border: none; }
 QTreeWidget::item:hover { background: #27292a; }
 QTreeWidget::item:selected { background: #493126; color: white; }
 QHeaderView::section { background: #252728; color: #c0c3c4; border: none; border-bottom: 1px solid #37393a;
-    padding: 9px 7px; font-size: 9pt; font-weight: 600; }
+    padding: 7px 8px; font-size: 9pt; font-weight: 600; }
 QScrollArea { border: none; background: transparent; }
+QScrollArea#why { border-left: 3px solid ACCENT; background: #2b2826; }
+QLabel#whyText { color: #d3d1cb; padding: 6px 10px; font-size: 9pt; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle { background: #505456; border-radius: 3px; min-height: 30px; min-width: 30px; }
 QScrollBar::handle:hover { background: #727679; }
@@ -188,11 +194,14 @@ class ModelList(QStyledItemDelegate):
     def __init__(self, view):
         super().__init__(view)
         view.setResizeMode(view.ResizeMode.Adjust)
+        view.setVerticalScrollMode(view.ScrollMode.ScrollPerPixel)
 
     def title(self, option, index):
         font = QFont(option.font)
         font.setWeight(QFont.Weight.DemiBold)
-        width = max(1, self.parent().viewport().width() - 26)
+        # Measure before and after the scrollbar appears with the same wrap width.
+        view = self.parent()
+        width = max(1, view.width() - view.verticalScrollBar().sizeHint().width() - 26)
         fm = QFontMetrics(font)
         wrap = Qt.TextFlag.TextWordWrap
         bounds = fm.boundingRect(0, 0, width, 10000, wrap, index.data() or "")

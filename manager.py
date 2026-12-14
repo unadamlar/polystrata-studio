@@ -15,12 +15,12 @@ import urllib.request
 from pathlib import Path
 
 import psutil
-from PyQt6.QtCore import QProcess, QSettings, QStandardPaths, Qt, QTimer, QUrl
+from PyQt6.QtCore import QEvent, QProcess, QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QDoubleValidator, QFontDatabase, QIcon, QIntValidator, QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QLayout, QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-                             QScrollArea, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout,
-                             QWidget)
+                             QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout,
+                             QWidget, QWIDGETSIZE_MAX)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING, SECTIONS, SETUP_FLAGS  # noqa: E402
@@ -842,7 +842,9 @@ class Row(QFrame):
                 self.w.setValidator(v)
             self.w.textChanged.connect(self.changed)
         if s.kind not in ("flag", "noflag"):
-            self.w.setFixedWidth(CONTROL_W)
+            self.w.setMinimumWidth(128)
+            self.w.setMaximumWidth(CONTROL_W)
+            self.w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.reset_btn = QToolButton(icon=icon("reset", ACCENT), toolTip="Back to the default", objectName="reset")
         self.reset_btn.setAccessibleName(f"Reset {s.label} to default")
         self.reset_btn.clicked.connect(lambda: self.set(None))
@@ -858,9 +860,15 @@ class Row(QFrame):
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(6)
         top.addWidget(self.info)
-        top.addWidget(self.title, 1)
-        top.addWidget(self.rec_btn)
-        top.addWidget(self.w, 0, Qt.AlignmentFlag.AlignRight)
+        name = QVBoxLayout()
+        name.setSpacing(0)
+        name.addWidget(self.title)
+        name.addWidget(self.rec_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        top.addLayout(name, 1)
+        if s.kind in ("flag", "noflag"):
+            top.addWidget(self.w)
+        else:
+            top.addWidget(self.w, 1)
         top.addWidget(self.reset_btn)
 
         self.details = QWidget()
@@ -1040,12 +1048,14 @@ class Section(QWidget):
         self.last = ("", False, False, False, True)
 
     def filter(self, text, advanced, only_changed, only_off_rec, engine=True):
-        entering = only_off_rec and not self.last[3]
-        self.last = (text, advanced, only_changed, only_off_rec, engine)
-        if entering and any(r.off_rec() for r in self.rows):
+        previous = self.last[0]
+        if text and not previous:
+            self.before_search = self.head.isChecked()
+        if text != previous or (only_off_rec and not self.last[3] and any(r.off_rec() for r in self.rows)):
             self.head.blockSignals(True)
-            self.head.setChecked(True)
+            self.head.setChecked(self.before_search if previous and not text else True)
             self.head.blockSignals(False)
+        self.last = (text, advanced, only_changed, only_off_rec, engine)
         n = sum(r.is_changed() for r in self.rows)
         open_ = self.head.isChecked()
         self.head.setIcon(icon("down" if open_ else "right"))
@@ -1057,6 +1067,9 @@ class Section(QWidget):
                 and (advanced or not r.s.advanced or r.is_changed() or r.off_rec() or bool(text)) \
                 and (not only_changed or r.is_changed()) and (not only_off_rec or r.off_rec()) \
                 and (engine or not r.s.key.startswith(("--", "env:")))
+            # A cleared numeric field can be invalid until the next keystroke.
+            if isinstance(r.w, QLineEdit) and r.w.hasFocus() and not r.isHidden():
+                vis = True
             if r.filtered != only_off_rec:
                 r.filtered = only_off_rec
                 r.fold(r.info.isChecked())
@@ -1097,7 +1110,7 @@ class Manager(QWidget):
     def __init__(self):
         super().__init__(objectName="root")
         self.setWindowTitle("PolyStrata Studio")
-        self.resize(1440, 900)
+        self.resize(self.screen().availableGeometry().size().boundedTo(QSize(1440, 900)))
         self.cfgs, self.proc, self.loaded, self.loading, self.cur = [], None, None, False, -1
         self.srv, self.started_at = {}, None
         self.scanning, self.scanned_for, self.mounts, self.checking = False, None, "", False
@@ -1129,21 +1142,23 @@ class Manager(QWidget):
         run.addWidget(self.start_btn)
         run.addWidget(self.stop_btn)
         run.addWidget(self.chat_btn)
-        self.maint = []
-        for text, glyph, fn in (("Check for updates", "refresh", self.check_updates),
-                                ("Update PolyStrata", "update", self.update),
-                                ("Remove model from list", "remove", self.remove_model)):
-            b = QPushButton(icon(glyph), "  " + text, objectName="flat")
-            b.clicked.connect(fn)
-            self.maint.append(b)
-        self.remove_btn, self.update_btn = self.maint[-1], self.maint[1]
+        self.update_btn = QPushButton(icon("update"), "  Update PolyStrata", objectName="flat")
+        self.update_btn.clicked.connect(self.update)
+        self.check_btn = QToolButton(icon=icon("refresh"), toolTip="Check for updates", objectName="info")
+        self.check_btn.clicked.connect(self.check_updates)
+        self.remove_btn = QToolButton(icon=icon("remove"), toolTip="Remove selected model from list", objectName="info")
+        self.remove_btn.clicked.connect(self.remove_model)
+        for button in (self.remove_btn, self.check_btn):
+            button.setAccessibleName(button.toolTip())
         logo = QLabel()
         logo.setPixmap(QIcon(str(Path(__file__).resolve().with_name("polystrata-studio.svg"))).pixmap(32, 32))
-        brand = QHBoxLayout()
+        self.brand = QWidget()
+        brand = QHBoxLayout(self.brand)
+        brand.setContentsMargins(0, 0, 0, 0)
         brand.setSpacing(11)
         brand.addWidget(logo)
         brand.addWidget(QLabel('PolyStrata <span style="font-weight:400">Studio</span>', objectName="brand"), 1)
-        self.update_note = QLabel(objectName="muted", wordWrap=True)
+        self.update_note = QLabel(objectName="updateNote", wordWrap=True)
         self.update_note.setContentsMargins(10, 0, 0, 5)
         self.update_state = None                            # (changes waiting or None, when checked)
         self.nav = []                                   # the pages, always reachable from the sidebar
@@ -1154,22 +1169,27 @@ class Manager(QWidget):
             b.clicked.connect(lambda _, i=i: self.show_discover() if i else self.pages.setCurrentIndex(0))
             self.nav.append(b)
         self.installed = QLabel(objectName="caption")
-        self.installed.setContentsMargins(10, 22, 0, 6)
+        library = QHBoxLayout()
+        library.setContentsMargins(10, 12, 6, 2)
+        library.addWidget(self.installed, 1)
+        library.addWidget(self.remove_btn)
+        updates = QHBoxLayout()
+        updates.setContentsMargins(0, 0, 6, 0)
+        updates.addWidget(self.update_btn, 1)
+        updates.addWidget(self.check_btn)
         ram_lay, self.ram_bar, self.ram_val = bar_row("RAM")
         vram_lay, self.vram_bar, self.vram_val = bar_row("VRAM")
-        side, side_lay = pane("sidebar", *self.nav, self.installed, self.models, self.flush_btn, self.remove_btn, rule(),
-                              self.update_btn, self.maint[0], self.update_note, ram_lay, vram_lay)
+        side, side_lay = pane("sidebar", *self.nav, library, self.models, self.flush_btn, rule(),
+                              updates, self.update_note, ram_lay, vram_lay)
         side_lay.setContentsMargins(12, 18, 12, 18)
         side_lay.setSpacing(5)
-        side.setFixedWidth(272)
+        self.sidebar = side
         self.models.itemClicked.connect(lambda _: self.pages.setCurrentIndex(0))
 
         top = QFrame(objectName="top")
-        header = QHBoxLayout(top)
-        header.setContentsMargins(22, 15, 20, 15)
+        self.header = header = QHBoxLayout(top)
         header.setSpacing(10)
-        header.addLayout(brand)
-        header.addSpacing(side.width() - brand.sizeHint().width() - 10)
+        header.addWidget(self.brand)
         self.chip = QLabel(objectName="chip", accessibleName="Server state")
         self.chip.setFixedSize(8, 8)
         header.addWidget(self.chip)
@@ -1198,6 +1218,7 @@ class Manager(QWidget):
         for w in (self.server_log, self.setup_log):
             w.setFont(mono)
         self.tabs = QTabWidget(documentMode=True)
+        self.tabs.tabBar().setDrawBase(False)
         self.tabs.addTab(self.server_log, "Server log")
         self.tabs.addTab(self.setup_log, "Setup && updates")
         self.server_log.setPlaceholderText("Server output will appear here.")
@@ -1210,30 +1231,33 @@ class Manager(QWidget):
         info_lay = QVBoxLayout(self.model_info)
         info_lay.setContentsMargins(0, 0, 0, 0)
         info_lay.setSpacing(6)
-        self.model_title = QLabel(objectName="title", wordWrap=True)
+        self.model_title = QLabel(objectName="modelTitle", wordWrap=True)
         self.model_file = QLabel(objectName="file", wordWrap=True)
         for label in (self.model_title, self.model_file):
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            info_lay.addWidget(label)
-        info_lay.addWidget(Strata())
+        info_lay.addWidget(self.model_title)
+        self.art = Strata()
+        info_lay.addWidget(self.art)
         self.open_folder_btn = QPushButton(icon("folder"), " Show in folder", objectName="small")
         self.open_folder_btn.clicked.connect(self.open_model_folder)
         model_head = QHBoxLayout()
         model_head.addWidget(QLabel("MODEL DETAILS", objectName="caption"), 1)
         model_head.addWidget(self.open_folder_btn)
-        info_lay.addLayout(model_head)
-        info_lay.addSpacing(4)
-        info_lay.addLayout(self.meta_grid)
-        info_scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
-        info_scroll.setWidget(self.model_info)
+        self.info_scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
+        self.info_scroll.setWidget(self.model_info)
         self.vsplit = QSplitter(Qt.Orientation.Vertical, childrenCollapsible=False, objectName="logsplit")
         self.vsplit.setHandleWidth(8)
-        self.vsplit.addWidget(info_scroll)
+        self.vsplit.addWidget(self.info_scroll)
         self.vsplit.addWidget(self.tabs)
         self.vsplit.setStretchFactor(0, 1)                  # window growth goes to the info, not the log
         self.vsplit.setSizes([600, 190])
-        self.tabs.setMinimumHeight(90)
+        self.log_toggle = QToolButton(checkable=True, objectName="info")
+        self.tabs.setCornerWidget(self.log_toggle)
+        self.log_toggle.toggled.connect(self.expand_logs)
+        self.tabs.tabBarClicked.connect(lambda _: self.log_toggle.setChecked(True))
+        for log in (self.server_log, self.setup_log):
+            log.textChanged.connect(self.first_output)
         centre, centre_lay = pane("center", self.mem, self.notice, self.problem, self.vsplit)
         centre_lay.setStretchFactor(self.vsplit, 1)
 
@@ -1249,9 +1273,11 @@ class Manager(QWidget):
         pic_lay.setContentsMargins(0, 4, 0, 4)
         for w in (self.pictures, self.pictures_note, self.pictures_run):
             pic_lay.addWidget(w)
-        info_lay.addSpacing(10)
-        info_lay.addWidget(rule())
         info_lay.addWidget(self.pictures_box)
+        info_lay.addLayout(model_head)
+        info_lay.addLayout(self.meta_grid)
+        info_lay.addSpacing(4)
+        info_lay.addWidget(self.model_file)
         info_lay.addStretch()
 
         # Settings
@@ -1271,6 +1297,7 @@ class Manager(QWidget):
         settings_head.addWidget(self.search, 1)
         self.advanced = QCheckBox("Advanced")
         self.only_changed = QCheckBox("Changed")
+        self.only_changed.setToolTip("Show settings that differ from their defaults, including saved values.")
         self.off_count = 0
         self.only_off_rec = QCheckBox("Not recommended")
         self.only_off_rec.setToolTip("Show differences from Studio or PolyStrata recommendations. Setup values are shown for reference.")
@@ -1279,7 +1306,7 @@ class Manager(QWidget):
             (w.textChanged if w is self.search else w.toggled).connect(self.refilter)
         self.describe.toggled.connect(lambda on: [r.info.setChecked(on) for r in self.rows.values()])
         toggles = QHBoxLayout()
-        toggles.setSpacing(16)
+        toggles.setSpacing(12)
         for w in (self.advanced, self.only_changed, self.only_off_rec, self.describe):
             w.setObjectName("filter")
             toggles.addWidget(w)
@@ -1300,7 +1327,6 @@ class Manager(QWidget):
         extra = QVBoxLayout(self.extra_flags)
         extra.setContentsMargins(0, 8, 0, 0)
         body.addWidget(self.extra_flags)
-        self.only_off_rec.toggled.connect(self.extra_flags.setHidden)
         self.other_caption = QLabel("OTHER ENGINE FLAGS", objectName="caption")
         engine_help = QPushButton("The engine's own list of flags", objectName="small")
         engine_help.clicked.connect(self.engine_help)
@@ -1322,7 +1348,8 @@ class Manager(QWidget):
         self.settings_w.setLayout(body)
         self.scroll = QScrollArea(widgetResizable=True)
         self.scroll.setWidget(self.settings_w)
-        self.only_off_rec.toggled.connect(lambda _: self.scroll.verticalScrollBar().setValue(0))
+        for signal in (self.search.textChanged, self.only_changed.toggled, self.only_off_rec.toggled):
+            signal.connect(lambda: self.scroll.verticalScrollBar().setValue(0))
         self.empty = QLabel("No models installed yet. <b>Download models…</b> on the left picks one for this machine.",
                             wordWrap=True)
         self.save_btn, self.revert_btn = QPushButton("Save", objectName="primary"), QPushButton("Revert")
@@ -1364,7 +1391,14 @@ class Manager(QWidget):
         root.addWidget(top)
         root.addLayout(workspace, 1)
 
-        QShortcut(QKeySequence.StandardKey.Save, self, activated=lambda: self.save_btn.isEnabled() and self.save())
+        for control in self.findChildren((QComboBox, QSpinBox, QSlider)):
+            control.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            control.installEventFilter(self)
+        for row in self.rows.values():
+            if isinstance(row.w, QLineEdit):
+                row.w.installEventFilter(self)
+        self.other.installEventFilter(self)
+        QShortcut(QKeySequence.StandardKey.Save, panel, activated=self.save_btn.click)
         QShortcut(QKeySequence.StandardKey.Find, self, activated=lambda: (self.discover.search if self.pages.currentIndex() else self.search).setFocus())
         for keys in (QKeySequence.StandardKey.Back, QKeySequence(Qt.Key.Key_Escape)):
             QShortcut(keys, self, activated=lambda: self.pages.setCurrentIndex(0))
@@ -1374,6 +1408,7 @@ class Manager(QWidget):
         for name in ("split", "vsplit"):
             if (state := st.value(name)):
                 getattr(self, name).restoreState(state)
+        self.expand_logs(False)
         self.refresh_models()
         self.timer = QTimer(self, interval=2000, timeout=self.poll)
         self.timer.start()
@@ -1381,6 +1416,44 @@ class Manager(QWidget):
         self.update_timer.start()
         self.check_updates_quietly()
         self.poll()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        padding = 8 if self.height() < 700 else 15
+        self.header.setContentsMargins(22, padding, 20, padding)
+        self.sidebar.setFixedWidth(234 if self.width() < 1180 else 272)
+        self.brand.setFixedWidth(self.sidebar.width() - 12)
+        self.art.setFixedHeight(max(48, min(104, self.height() - 660)))
+        self.meta_grid.setVerticalSpacing(5 if self.height() < 790 else 9)
+
+    def first_output(self):
+        log = self.sender()
+        if not log.document().isEmpty():
+            log.textChanged.disconnect(self.first_output)
+            self.tabs.setCurrentWidget(log)
+            self.log_toggle.setChecked(True)
+
+    def expand_logs(self, expanded):
+        self.log_toggle.setIcon(icon("down" if expanded else "up"))
+        self.log_toggle.setToolTip("Collapse logs" if expanded else "Expand logs")
+        self.log_toggle.setAccessibleName(self.log_toggle.toolTip())
+        if expanded:
+            self.tabs.setMaximumHeight(QWIDGETSIZE_MAX)
+            self.tabs.setMinimumHeight(90)
+            self.vsplit.restoreState(self.open_log_state)
+        else:
+            self.open_log_state = self.vsplit.saveState()
+            self.tabs.setFixedHeight(self.tabs.tabBar().sizeHint().height() + 1)
+            self.vsplit.setSizes([self.vsplit.height(), self.tabs.height()])
+
+    def eventFilter(self, control, event):
+        if event.type() == QEvent.Type.FocusOut and (self.only_changed.isChecked() or self.only_off_rec.isChecked()
+                                                      or self.search.text()):
+            QTimer.singleShot(0, self.refilter)
+        if event.type() == QEvent.Type.Wheel and isinstance(control, (QComboBox, QSpinBox, QSlider)):
+            event.ignore()  # Scroll the surrounding pane without changing the value.
+            return True
+        return super().eventFilter(control, event)
 
     def show_memory(self, gpu):
         vm = psutil.virtual_memory()
@@ -1402,6 +1475,8 @@ class Manager(QWidget):
         """Reloads every config from disk; unsaved edits of the selected model stay on screen, on top of what's there now."""
         keep, edits = self.selected()[0], self.edits()
         self.cfgs = configs()
+        if self.discover.cat is not None:
+            self.discover.load(refresh=True)
         self.installed.setText(f"INSTALLED   /   {len(self.cfgs)}")
         self.notice.hide()
         self.models.blockSignals(True)
@@ -1553,9 +1628,13 @@ class Manager(QWidget):
         rows = dict(model_info(m)) if m else {"": "No model file specified."}
         if not rows:
             rows[""] = "The model file can't be read."
-        self.model_title.setText(rows.pop("Name", label_of(p, c)))
+        self.model_title.setText(label_of(p, c))
+        self.info_scroll.verticalScrollBar().setValue(0)
+        if rows.get("Name") == self.model_title.text():
+            del rows["Name"]
         for i, (k, v) in enumerate(rows.items()):
-            key, val = QLabel(k, objectName="muted"), QLabel(v, wordWrap=True)
+            key = QLabel("Embedded name" if k == "Name" else k, objectName="muted")
+            val = QLabel(v, wordWrap=True)
             val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             self.meta_grid.addWidget(key, i, 0, Qt.AlignmentFlag.AlignTop)
             self.meta_grid.addWidget(val, i, 1)
@@ -1591,10 +1670,15 @@ class Manager(QWidget):
             open_in_file_explorer(m)
 
     def refilter(self):
+        text = self.search.text().strip().lower()
+        changed, off = self.only_changed.isChecked(), self.only_off_rec.isChecked()
         for sec in self.sections:
-            sec.filter(self.search.text(), self.advanced.isChecked(), self.only_changed.isChecked(),
-                       self.only_off_rec.isChecked(), poly(self.selected()[1]))
-        empty = bool(self.cfgs) and not any(sec.isVisibleTo(self.settings_w) for sec in self.sections)
+            sec.filter(text, self.advanced.isChecked(), changed, off, poly(self.selected()[1]))
+        flags = self.other.toPlainText().strip().lower()
+        extra = not off and (not changed or bool(flags)) and (text in self.other_caption.text().lower() or text in flags)
+        extra = extra or self.other.hasFocus()
+        self.extra_flags.setVisible(extra)
+        empty = bool(self.cfgs) and not extra and not any(sec.isVisibleTo(self.settings_w) for sec in self.sections)
         if empty:
             message = "No setting matches these filters."
             if self.only_off_rec.isChecked():
@@ -1656,6 +1740,8 @@ class Manager(QWidget):
     def on_change(self):
         if self.loading or not hasattr(self, "discover"):
             return
+        dirty = self.dirty()
+        self.nav[0].setText("  My models   ·   Unsaved" if dirty else "  My models")
         if not self.selected()[1]:
             self.summary.setText("")
             self.save_btn.setEnabled(False)
@@ -1670,9 +1756,9 @@ class Manager(QWidget):
         self.off_count = m
         self.only_off_rec.setText(f"Not recommended ({m})")
         summary = "1 setting differs from default" if n == 1 else f"{n} settings differ from defaults"
-        self.summary.setText(summary + ("   ·   <b>Unsaved changes</b>" if self.dirty() else ""))
-        self.save_btn.setEnabled(self.dirty() and not self.busy())
-        self.revert_btn.setEnabled(self.dirty())
+        self.summary.setText("<b>Unsaved changes</b>" if dirty else summary)
+        self.save_btn.setEnabled(dirty and not self.busy())
+        self.revert_btn.setEnabled(dirty)
         self.show_restart()
         self.refilter()
 
@@ -2006,6 +2092,8 @@ class Manager(QWidget):
                       "at": time.time()})
         self.started_at = time.monotonic()
         self.server_log.clear()
+        self.tabs.setCurrentWidget(self.server_log)
+        self.log_toggle.setChecked(True)
         self.poll()
 
     def stop(self, *_):
@@ -2198,7 +2286,7 @@ class Manager(QWidget):
         self.flush_btn.setVisible(bool(self.srv.get("can_flush")))
         self.flush_btn.setEnabled(not busy)
         self.flush_btn.setText("Saving chat cache…" if self.flushing else "Save chat cache to disk")
-        for b in self.maint:
+        for b in (self.update_btn, self.check_btn):
             b.setEnabled(not busy)
         self.remove_btn.setEnabled(bool(c) and not busy)
         m = model_path(c) if c else None
@@ -2235,10 +2323,12 @@ class Manager(QWidget):
         if self.checking:                               # its git fetch would race this run's git: "Cannot fast-forward to multiple branches"
             self.waiting = lambda: self.run(program, args, title, refresh, then, append)
             self.setup_log.appendPlainText("\nWaiting for the update check to finish ...") if append else self.setup_log.setPlainText("Waiting for the update check to finish ...")
+            self.log_toggle.setChecked(True)
             self.tabs.setCurrentWidget(self.setup_log)
             return
         line = f"$ {program} {' '.join(args)}\n"
         self.setup_log.appendPlainText("\n" + line) if append else self.setup_log.setPlainText(line)
+        self.log_toggle.setChecked(True)
         self.tabs.setCurrentWidget(self.setup_log)
         self.proc = QProcess(self)
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -2295,6 +2385,7 @@ class Manager(QWidget):
             return
         text = run_engine_help(c)
         self.setup_log.setPlainText(f"$ {c.get('exe')} --help\n{text}")
+        self.log_toggle.setChecked(True)
         self.tabs.setCurrentWidget(self.setup_log)
 
     # ---- Download models page
@@ -2336,7 +2427,7 @@ class Manager(QWidget):
         mins = int((time.time() - at) // 60)
         ago = "just now" if mins < 1 else f"{mins} min ago" if mins < 60 else f"at {time.strftime('%H:%M', time.localtime(at))}"
         found = "Update check failed" if n is None else "Up to date" if not n else f"{n} update{'s' * (n != 1)} waiting"
-        text = f"{found} · {'tried' if n is None else 'checked'} {ago}"
+        text = f"{found} · {ago}"
         if self.update_result:
             text = f"<span style='color:{self.update_result[0]}'>{self.update_result[1]}</span><br>{text}"
         if self.update_note.text() != text:
@@ -2356,7 +2447,7 @@ class Manager(QWidget):
         else:
             self.update_btn.setText(f"  Update PolyStrata ({n})" if n else "  Update PolyStrata")
             self.update_btn.setToolTip(f"{n} new change{'s' if n != 1 else ''} to PolyStrata or this app on GitHub (checked {when}). "
-                                       "Check for updates lists them." if n else f"Up to date (checked {when}).")
+                                       "Use the refresh button to list them." if n else f"Up to date (checked {when}).")
         f = self.update_btn.font()
         f.setBold(bool(n))
         self.update_btn.setFont(f)
@@ -2460,7 +2551,7 @@ class Manager(QWidget):
         st = QSettings("polystrata", "manager")
         st.setValue("geometry", self.saveGeometry())
         st.setValue("split", self.split.saveState())
-        st.setValue("vsplit", self.vsplit.saveState())
+        st.setValue("vsplit", self.vsplit.saveState() if self.log_toggle.isChecked() else self.open_log_state)
         e.accept()
 
 

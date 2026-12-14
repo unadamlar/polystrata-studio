@@ -14,13 +14,17 @@ An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/Pol
 
 ![Uncensored models from Hugging Face](screenshots/uncensored.png)
 
+The screenshots show Studio running with copies of three local model configurations and live catalog data. The test checkout has no upstream branch for update checks.
+
 ## What it does
 
 - **Install PolyStrata.** With no PolyStrata on the machine, the app offers to install it. It clones the repository into a folder you pick, then runs PolyStrata's own setup check, which also prepares its Python environment. If git or Python's venv module is missing, the app shows the command that installs it on your distro.
 - **Download models.** Lists every model PolyStrata's setup offers, with:
   - its download size and the RAM it wants;
   - whether it fits this machine;
-  - setup's recommendation for this machine. Choose “Why this model?” to see how it was picked.
+  - setup's recommendation for this machine. Choose “Why this model?” to see how it was picked alongside the size table.
+
+  Sizes are ordered by download size. Switching pages keeps the selected model, size and context. If a search hides the selected model, pick a visible result to enable installation again.
 
   The model you pick is installed by PolyStrata's own setup, with a live progress bar. Stopping a download is safe: starting it again continues where it stopped. “Import GGUF” adds a local `.gguf` file without downloading it again.
 
@@ -29,8 +33,8 @@ An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/Pol
   - "Check with PolyStrata" reads the files' headers (a few MB) with PolyStrata's own `strata_inspect.py` and says whether PolyStrata runs it;
   - the download is checked against the checksums Hugging Face lists, and continues where it stopped if interrupted;
   - the files go to `community/<owner>--<repo>/` in the model folder, and PolyStrata's setup installs them with `--custom-gguf`.
-- **Run models.** Start, stop and switch models. Models run as a systemd user service (`systemctl --user status polystrata`), or as a background process where there is no systemd (and on Windows) that keeps running when the app closes. The app also sees a server that was started outside it, and shows which model is loaded and whether it is busy. The server log is underneath.
-- **Settings.** Each setting is explained, with its default and a recommendation where there is one, and is highlighted when changed. There is a search box, plus filters for advanced settings (internal tuning, sub-settings and troubleshooting switches) and changed settings. Defaults that depend on the machine (CPU threads, VRAM left free, the context the model file allows) are worked out for the machine and the selected model. Settings that only some models have show only for those models, and only the conversation memory formats the selected model and graphics card take are offered.
+- **Run models.** Start, stop and switch models. Models run as a systemd user service (`systemctl --user status polystrata`), or as a background process where there is no systemd (and on Windows) that keeps running when the app closes. The app also sees a server that was started outside it, and shows which model is loaded and whether it is busy. Click a log tab under the model details to open it. The arrow collapses the logs.
+- **Settings.** Each setting is explained, with its default and a recommendation where there is one, and is highlighted when changed. Ctrl+F finds settings even in collapsed sections. Clearing the search restores the sections you had open. Advanced shows internal tuning, sub-settings and troubleshooting switches. Changed shows values that differ from defaults, including saved values. The sidebar marks unsaved edits. Ctrl+S saves only on My models. Defaults that depend on the machine (CPU threads, VRAM left free, the context the model file allows) are worked out for the machine and the selected model. Settings that only some models have show only for those models, and only the conversation memory formats the selected model and graphics card take are offered.
 - **Recommendations.** Studio labels its own suggestions separately from PolyStrata guidance and Qwen4 model-card values. Studio shows the last setup values for context length, conversation memory format and small-card settings when recorded. “Not recommended” lists differences from specific suggested values. Setup history and conditional tips do not count as differences.
 - **Drafting and caching.** On supported engines, enable Leviathan to draft replies above temperature zero or use automatic drafting for parallel requests. For long chats, Qwen4 can keep a block cache on the GPU. Shared prompts and parked chats can persist on disk. Use private folders because these files contain conversation data.
 - **Save chat cache to disk.** Choose a private background chat cache folder under Reusing earlier prompts, then save and restart. On supported engines, the sidebar button saves eligible completed chats for the running model and reports how many it skipped. It also works with a configured overflow folder. The files contain conversation data and let the engine reuse earlier work. They are not readable chat transcripts.

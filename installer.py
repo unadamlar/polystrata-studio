@@ -21,7 +21,7 @@ import psutil
 from PyQt6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QDesktopServices
 from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
+                             QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSplitter,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from look import ACCENT, AMBER, GREEN, GREY, RED, ModelList, Strata, icon
@@ -651,6 +651,28 @@ class Welcome(QWidget):
             self.install()
 
 
+class SizeTable(QTreeWidget):
+    def fit_columns(self):
+        self.setColumnHidden(4, not any(self.topLevelItem(i).text(4) for i in range(self.topLevelItemCount())))
+        self.spread_columns()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.spread_columns()
+
+    def spread_columns(self):
+        cols = range(4 if self.isColumnHidden(4) else 5)
+        widths = [max(self.header().sectionSizeHint(c), self.sizeHintForColumn(c)) for c in cols]
+        spare = max(0, self.viewport().width() - sum(widths)) // len(cols)
+        for c, width in enumerate(widths):
+            self.setColumnWidth(c, width + spare)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        hint.setHeight(128)  # Header and three rows, with room for wrapped descriptions.
+        return hint
+
+
 class Discover(QWidget):
     """Download models: every family and size setup offers, what fits this machine, uncensored versions from Hugging Face,
     links to each one's pages, and the install of one."""
@@ -670,22 +692,22 @@ class Discover(QWidget):
         head.addWidget(own)
 
         self.rec = QLabel(wordWrap=True)
-        self.rec_why = QLabel(wordWrap=True, objectName="muted")
-        self.rec_why.hide()
+        self.rec_why = QLabel(wordWrap=True, objectName="whyText", alignment=Qt.AlignmentFlag.AlignTop)
+        why = QScrollArea(widgetResizable=True, objectName="why")
+        why.setWidget(self.rec_why)
+        why.hide()
         self.why_btn = QPushButton("Why this model?", objectName="linkbtn", checkable=True)
-        self.why_btn.toggled.connect(self.rec_why.setVisible)
+        self.why_btn.toggled.connect(why.setVisible)
         self.rec_btn = QPushButton("Show model", objectName="small")
-        self.rec_btn.clicked.connect(lambda: self.show_family(self.cat["recommendation"]["family"],
-                                                              self.cat["recommendation"]["model"]))
+        self.rec_btn.clicked.connect(self.show_recommended)
         rec_top = QHBoxLayout()
         rec_top.addWidget(self.rec, 1)
         rec_top.addWidget(self.why_btn)
         rec_top.addWidget(self.rec_btn)
         rec_box = QFrame(objectName="recbox")
         rl = QVBoxLayout(rec_box)
-        rl.setContentsMargins(14, 10, 14, 10)
+        rl.setContentsMargins(14, 7, 14, 7)
         rl.addLayout(rec_top)
-        rl.addWidget(self.rec_why)
 
         self.search = QLineEdit(placeholderText="Search models    Ctrl+F", clearButtonEnabled=True)
         self.search.addAction(icon("search", GREY), QLineEdit.ActionPosition.LeadingPosition)
@@ -700,8 +722,9 @@ class Discover(QWidget):
         self.links = QHBoxLayout()
         self.links.setSpacing(6)
         self.warning = QLabel(wordWrap=True, objectName="muted")
-        self.sizes = QTreeWidget(rootIsDecorated=False, uniformRowHeights=True)
-        self.sizes.setHeaderLabels(["Size", "Download", "RAM needed", "On this machine", "Status"])
+        self.sizes = SizeTable(rootIsDecorated=False, uniformRowHeights=True)
+        self.sizes.setHeaderLabels(["Size", "Download", "RAM", "Fit", "Status"])
+        self.sizes.headerItem().setToolTip(2, "Estimated RAM needed")
         self.sizes.currentItemChanged.connect(self.size_changed)
         self.size_about = QLabel(wordWrap=True)
         self.context = QComboBox()
@@ -723,7 +746,7 @@ class Discover(QWidget):
         for label, w in (("Context", self.context), ("Reads pictures", self.vision)):
             opts.addWidget(QLabel(label, objectName="muted"))
             opts.addWidget(w)
-            opts.addSpacing(12)
+            opts.addSpacing(4)
         opts.addStretch()
         where = QHBoxLayout()
         where.addWidget(self.where, 1)
@@ -736,17 +759,30 @@ class Discover(QWidget):
         self.run.hide()
         self.run.finished.connect(self.ended)
         right = QWidget()
-        r = QVBoxLayout(right)
-        r.setContentsMargins(18, 0, 0, 0)
-        r.setSpacing(10)
-        for x in (self.title, self.about, self.links, self.warning, self.sizes, self.size_about, self.opts, where, go, self.run):
+        column = QVBoxLayout(right)
+        column.setContentsMargins(14, 0, 0, 0)
+        self.details = QWidget()
+        r = QVBoxLayout(self.details)
+        r.setContentsMargins(0, 0, 4, 0)
+        r.setSpacing(5)
+        for x in (self.title, self.about, self.links, self.warning, self.sizes, self.size_about, self.opts, where):
             (r.addLayout if isinstance(x, QHBoxLayout) else r.addWidget)(x)
+        r.setStretchFactor(self.sizes, 1)
+        self.detail_scroll = QScrollArea(widgetResizable=True)
+        self.detail_scroll.setWidget(self.details)
+        self.prompt = QLabel("Select a model to see available sizes.", objectName="muted",
+                             alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        column.addWidget(self.prompt, 1)
+        column.addWidget(self.detail_scroll, 1)
+        column.addLayout(go)
+        column.addWidget(self.run)
         split = QSplitter(childrenCollapsible=False)
         left = QWidget()
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 16, 0)
+        lv.addWidget(why, 2)
         lv.addWidget(self.search)
-        lv.addWidget(self.families)
+        lv.addWidget(self.families, 3)
         split.addWidget(left)
         split.addWidget(right)
         split.setSizes([320, 700])
@@ -754,20 +790,27 @@ class Discover(QWidget):
         self.error.hide()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(16)
+        lay.setSpacing(12)
         lay.addLayout(head)
         lay.addWidget(rec_box)
         lay.addWidget(self.error)
         lay.addWidget(split, 1)
+        self.entry_changed(None)
 
-    def load(self):
+    def load(self, refresh=False):
         """Reads the catalog (half a second: setup's tables and the machine check) and fills the page; the uncensored list
         comes from Hugging Face in the background."""
+        retry = not isinstance(self.community, dict) and self.community != "searching"
+        first = self.cat is None
+        if not first and not refresh and not retry and self.error.isHidden():
+            return self.update_where()
+        previous = self.selected()
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             self.cat = catalog(self.host.root(), self.host.installed_files())
             self.error.hide()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
+            self.rec_btn.hide()
             self.error.setText(f"Couldn't read PolyStrata's model list: {e}")
             self.error.show()
             return
@@ -782,17 +825,25 @@ class Discover(QWidget):
         self.rec_why.setText(" ".join(t.strip().rstrip(".") + "." for t in [rec.get("why", ""), *rec.get("notes", [])] if t.strip()))
         self.rec_btn.setVisible(bool(rec))
         self.why_btn.setVisible(bool(self.rec_why.text()))
+        if not self.rec_why.text():
+            self.why_btn.setChecked(False)
         rank = lambda f: (f["family"] != rec.get("family"), f["experimental"], not any(s["on_this_pc"] == "fits" for s in f["sizes"]))
         self.fams = {f["family"]: f for f in sorted(self.cat["families"], key=rank)}
+        context = self.context.currentData()
         self.context.clear()
         self.context.addItem("Setup decides", None)
         for n in self.cat.get("contexts", []):
             self.context.addItem(f"{n // 1024}K tokens", n)
-        if not isinstance(self.community, dict) and self.community != "searching":   # first time, or it failed
+        self.context.setCurrentIndex(max(0, self.context.findData(context)))
+        if retry:
             self.community = "searching"
             self.background.run(lambda: community_models(self.fams.values()), self.found)
         self.fill_list()
-        self.show_family(rec.get("family"), rec.get("model"))
+        self.entry_changed(None)
+        if first and not self.search.text().strip():
+            self.show_family(rec.get("family"), rec.get("model"))
+        elif previous and "family" in previous:
+            self.show_family(previous["family"], previous["model"])
 
     def fill_list(self):
         rec = self.cat.get("recommendation") or {}
@@ -808,6 +859,10 @@ class Discover(QWidget):
                                          "reads pictures" if f.get("images") else "") if x)
             self.entry(f["title"], sub, chips, ("family", f))
         self.header("UNCENSORED · COMMUNITY UPLOADS")
+        self.families.blockSignals(False)
+        self.fill_community()
+
+    def fill_community(self):
         if isinstance(self.community, dict) and self.community:
             for fam in self.fams:
                 for m in self.community.get(fam, []):
@@ -821,11 +876,11 @@ class Discover(QWidget):
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             item.setData(ModelList.SUB, " ")
             self.families.addItem(item)
+            self.community_note = item
         self.nomatch = QListWidgetItem()
         self.nomatch.setFlags(Qt.ItemFlag.NoItemFlags)
         self.nomatch.setData(ModelList.SUB, " ")
         self.families.addItem(self.nomatch)
-        self.families.blockSignals(False)
         self.filter_list()
 
     def filter_list(self):
@@ -852,6 +907,10 @@ class Discover(QWidget):
                     header.setHidden(False)
         self.nomatch.setText(f"No models match \"{self.search.text().strip()}\".")
         self.nomatch.setHidden(not words or matched)
+        current = self.families.currentItem()
+        if current and current.isHidden():
+            self.families.setCurrentRow(-1)
+        self.prompt.setText("Select a model to see available sizes." if matched else "Try a different search.")
 
     def header(self, text):
         item = QListWidgetItem(text)
@@ -868,25 +927,28 @@ class Discover(QWidget):
 
     def found(self, result):
         self.community = result if isinstance(result, dict) else str(result)
-        current = self.families.currentItem()
-        keep = current.data(Qt.ItemDataRole.UserRole) if current else None
-        self.fill_list()
-        for i in range(self.families.count()):
-            if self.families.item(i).data(Qt.ItemDataRole.UserRole) == keep:
-                self.families.blockSignals(True)
-                self.families.setCurrentRow(i)
-                self.families.blockSignals(False)
+        # Append results without rebuilding the active family or resetting its size.
+        self.families.takeItem(self.families.row(self.nomatch))
+        self.families.takeItem(self.families.row(self.community_note))
+        self.fill_community()
+
+    def show_recommended(self):
+        self.search.clear()
+        rec = self.cat["recommendation"]
+        self.show_family(rec["family"], rec["model"])
 
     def show_family(self, family, model=None):
         for i in range(self.families.count()):
-            d = self.families.item(i).data(Qt.ItemDataRole.UserRole)
-            if d and d[0] == "family" and d[1]["family"] == family:
-                self.families.setCurrentRow(i)
-                for j in range(self.sizes.topLevelItemCount()):
-                    if self.sizes.topLevelItem(j).data(0, Qt.ItemDataRole.UserRole)["model"] == model:
-                        self.sizes.setCurrentItem(self.sizes.topLevelItem(j))
-                return
-        self.families.setCurrentRow(1)
+            item = self.families.item(i)
+            d = item.data(Qt.ItemDataRole.UserRole)
+            if item.isHidden() or not d or d[0] != "family" or d[1]["family"] != family:
+                continue
+            if any(s["model"] == model for s in d[1]["sizes"]):
+                self.families.setCurrentItem(item)
+                self.sizes.setCurrentItem(self.sizes.findItems(model, Qt.MatchFlag.MatchExactly)[0])
+            return
+        if not family:
+            self.families.setCurrentRow(1)
 
     def set_links(self, links):
         while self.links.count():
@@ -903,10 +965,18 @@ class Discover(QWidget):
 
     def entry_changed(self, item, _prev=None):
         d = item and item.data(Qt.ItemDataRole.UserRole)
-        if not d:
-            return
+        self.detail_scroll.setVisible(bool(d))
+        self.prompt.setVisible(not d)
+        self.detail_scroll.verticalScrollBar().setValue(0)
         self.sizes.clear()
-        self.size_about.setText("")
+        self.size_about.clear()
+        self.check.hide()
+        if not d:
+            self.title.clear()
+            self.about.clear()
+            self.set_links([])
+            self.download.setEnabled(False)
+            return
         if d[0] == "community":
             return self.show_community(d[1])
         f = d[1]
@@ -918,9 +988,11 @@ class Discover(QWidget):
                         ("Files on Hugging Face", f.get("repo") and f"{HF}/{f['repo']}"), ("Licence", f.get("license"))])
         self.warning.hide()
         self.opts.show()
-        self.check.hide()
+        # Keep setup's preferred order for the initial selection only.
+        sizes = f["sizes"]
+        preferred = next((s for s in sizes if s.get("on_this_pc") == "fits"), sizes[0] if sizes else None)
         best = None
-        for s in f["sizes"]:
+        for s in sorted(sizes, key=lambda s: s["download_gb"]):
             fit = s.get("on_this_pc") or "?"
             ram = s.get("ram_needed_gb")
             item = QTreeWidgetItem([s["model"], f"{s['download_gb']:.1f} GB", f"{ram} GB" if ram else "",
@@ -929,12 +1001,11 @@ class Discover(QWidget):
             item.setForeground(3, QBrush(QColor(FIT_COLOUR.get(fit, AMBER))))
             item.setData(0, Qt.ItemDataRole.UserRole, {"family": f["family"], **s})
             self.sizes.addTopLevelItem(item)
-            if best is None and fit == "fits":
+            if s is preferred:
                 best = item
-        for c in range(4):
-            self.sizes.resizeColumnToContents(c)
+        self.sizes.fit_columns()
         self.vision.setEnabled(bool(f.get("images")))
-        self.sizes.setCurrentItem(best or self.sizes.topLevelItem(0))
+        self.sizes.setCurrentItem(best)
 
     def show_community(self, m):
         f = self.fams[m["family"]]
@@ -954,8 +1025,8 @@ class Discover(QWidget):
 
     def show_variants(self, m, variants):
         current = self.families.currentItem()
-        if not current or current.data(Qt.ItemDataRole.UserRole) != ("community", m):
-            return                                      # the user moved on
+        if not current or current.data(Qt.ItemDataRole.UserRole) != ("community", m) or self.sizes.topLevelItemCount():
+            return
         if isinstance(variants, Exception):
             return self.size_about.setText(f"Couldn't read the file list: {variants}")
         drafts = variants.pop(None, [])
@@ -982,8 +1053,7 @@ class Discover(QWidget):
                 "community": m, "model": quant_name(v), "variant": v, "files": files, "download_gb": gb,
                 "installed": installed, "about": f"{', '.join(Path(p).name for p, _, _ in files)}"})
             self.sizes.addTopLevelItem(item)
-        for c in range(4):
-            self.sizes.resizeColumnToContents(c)
+        self.sizes.fit_columns()
         self.sizes.setCurrentItem(next((self.sizes.topLevelItem(i) for i in reversed(range(self.sizes.topLevelItemCount()))
                                         if self.sizes.topLevelItem(i).text(3) == "fits"), self.sizes.topLevelItem(0)))
 
@@ -993,6 +1063,9 @@ class Discover(QWidget):
         self.update_where()
 
     def selected(self):
+        family = self.families.currentItem()
+        if not family or family.isHidden():
+            return None
         item = self.sizes.currentItem()
         return item.data(0, Qt.ItemDataRole.UserRole) if item else None
 
@@ -1077,4 +1150,3 @@ class Discover(QWidget):
         self.update_where()
         if code == 0:
             self.added.emit(config)
-            self.load()

@@ -20,9 +20,9 @@ An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/Pol
 - **Download models.** Lists every model PolyStrata's setup offers, with:
   - its download size and the RAM it wants;
   - whether it fits this machine;
-  - setup's recommendation for this machine.
+  - setup's recommendation for this machine. Choose “Why this model?” to see how it was picked.
 
-  The model you pick is installed by PolyStrata's own setup, with a live progress bar. Stopping a download is safe: starting it again continues where it stopped. "Use model files I already have" adds a `.gguf` you already have, with no download.
+  The model you pick is installed by PolyStrata's own setup, with a live progress bar. Stopping a download is safe: starting it again continues where it stopped. “Import GGUF” adds a local `.gguf` file without downloading it again.
 
   Each model links to PolyStrata's guide for it, its files on Hugging Face and its licence.
 - **Uncensored models.** The same page lists uncensored versions of PolyStrata's models from Hugging Face (searches for uncensored, abliterated and heretic GGUFs), most downloaded first, each with a link to its Hugging Face page. These are community uploads that PolyStrata's authors haven't tested:
@@ -38,7 +38,7 @@ An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/Pol
 - **Restart to apply.** PolyStrata reads a model's settings when it starts. While that model is running, a bar above its settings says when the settings on screen, or saved since it started, aren't in use yet, with a button that saves and restarts it.
 - **Presets.** The Presets button saves the settings you changed to a JSON file (in `~/.config/polystrata/presets/` by default), and loads one: it puts a preset's settings on screen for the selected model, every other setting back to its default, ready to save. Settings the model doesn't have, and values that don't fit, are left out, and the app says which. The API key and extra model names are never put in a preset. The files are plain JSON, so you can edit or share them.
 - **Model info.** Name, architecture, size, experts, layers, quantization, the file's suggested sampling settings and its licence, read from the GGUF file.
-- **Reading pictures.** For models that can read pictures, a "Reads pictures" switch above the settings turns it on or off. The first time, it downloads the picture encoder and compiles the picture reader; after that, turning pictures on is instant for every model of that kind, fine-tunes such as uncensored versions included.
+- **Reading pictures.** For models that can read pictures, the “Reads pictures” switch under model details turns it on or off. The first time, it downloads the picture encoder and compiles the picture reader; after that, turning pictures on is instant for every model of that kind, fine-tunes such as uncensored versions included.
 - **Moved model files.** If a model's files are no longer where its settings say, the app searches the home folder and mounted drives and points the settings at the new place.
 - **Updates.** Checks GitHub every hour for new changes to PolyStrata and to this app, shows how many are waiting on the update button, and when it last checked. The update button updates both, then offers to restart the app if it changed.
 
@@ -88,7 +88,7 @@ Your settings changes are saved in the config's `user_args`, which PolyStrata's 
 | `manager.py` | the main window: models, run controls, settings, logs |
 | `schema.py` | every setting: its flag, explanation, default and recommendation |
 | `installer.py` | the install screen and the Download models page |
-| `look.py` | the theme, and list rows drawn as cards |
+| `look.py` | the shared theme, icons, artwork and model lists |
 | `install.sh` | adds the app to the app menu |
 
 For testing, `POLYSTRATA_UNIT` changes the systemd unit name the app uses (default `polystrata`). Set it so that tests never stop a model you are using.

@@ -24,14 +24,14 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBox
                              QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from look import ACCENT, AMBER, GREEN, RED, Cards
+from look import ACCENT, AMBER, GREEN, GREY, RED, ModelList, Strata, icon
 
 WINDOWS = sys.platform == "win32"
 REPO = "https://github.com/simplexai-labs/PolyStrata.git"
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}   # a console program would flash one
 POLY_SETTINGS = (Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "PolyStrata" if WINDOWS else
                  Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "polystrata") / "settings.json"
-FIT_COLOUR = {"fits": "#6ee7a8"}                         # anything else ("may run slower", ...) is amber
+FIT_COLOUR = {"fits": GREEN}                         # anything else ("may run slower", ...) is amber
 HF = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 GUIDES = REPO.removesuffix(".git") + "/blob/main/docs/models"
 GGUF_QUANT = re.compile(r"(?<![A-Za-z0-9])(?:UD-)?(?:I?Q\d\w*|[BM]?F(?:16|32)|MXFP4\w*|NVFP4\w*)", re.I)
@@ -502,9 +502,8 @@ class Welcome(QWidget):
         self.resize(760, 640)
         self.proc, self.checks = None, []
         title = QLabel("Install PolyStrata", objectName="title")
-        intro = QLabel("PolyStrata runs large AI models on this machine with one graphics card and the system RAM, and "
-                       "serves them to your apps. This installs it in a folder of your own (no root needed); "
-                       "the next page picks a model to download.", wordWrap=True)
+        intro = QLabel("Run models locally with your graphics card and system RAM. Choose a folder for PolyStrata, "
+                       "then pick a model to download. No root access is needed.", wordWrap=True)
         cards = graphics_cards()
         pc = QLabel(f"Graphics card: {', '.join(cards) or 'no NVIDIA or AMD card found'}<br>"
                     f"RAM: {ram_gb():.0f} GB", objectName="muted")
@@ -522,7 +521,7 @@ class Welcome(QWidget):
         self.go.clicked.connect(self.install)
         self.retry = QPushButton("Check again")
         self.retry.clicked.connect(self.refresh)
-        have = QPushButton("It's already installed: choose its folder…", objectName="flat")
+        have = QPushButton("Use an existing installation…", objectName="flat")
         have.clicked.connect(self.pick)
         buttons = QHBoxLayout()
         buttons.addWidget(self.go)
@@ -540,7 +539,7 @@ class Welcome(QWidget):
         lay = QVBoxLayout(box)
         lay.setContentsMargins(24, 24, 24, 24)
         lay.setSpacing(10)
-        for w in (title, intro, pc, self.problems, QLabel("INSTALL TO", objectName="caption")):
+        for w in (title, intro, Strata(), pc, self.problems, QLabel("INSTALL TO", objectName="caption")):
             lay.addWidget(w)
         lay.addLayout(row)
         lay.addWidget(self.space)
@@ -655,52 +654,54 @@ class Welcome(QWidget):
 class Discover(QWidget):
     """Download models: every family and size setup offers, what fits this machine, uncensored versions from Hugging Face,
     links to each one's pages, and the install of one."""
-    back = pyqtSignal()
     added = pyqtSignal(object)                           # the run config setup wrote
 
     def __init__(self, host):
         super().__init__()
         self.host, self.cat, self.community, self.target = host, None, None, None
         self.background = Background()
-        back = QPushButton("←  Back", toolTip="Back to my models (Esc)", cursor=Qt.CursorShape.PointingHandCursor)
-        back.clicked.connect(self.back.emit)
-        self.pc = QLabel(objectName="muted")
-        own = QPushButton("Use model files I already have…")
+        self.pc = QLabel(objectName="muted", wordWrap=True)
+        own = QPushButton(icon("folder"), " Import GGUF…", toolTip="Use a model file already on this machine")
         own.clicked.connect(host.add_model)
         head = QHBoxLayout()
-        head.addWidget(back)
-        head.addWidget(QLabel("DOWNLOAD MODELS", objectName="caption"))
-        head.addSpacing(12)
+        head.addWidget(QLabel("Download models", objectName="title"))
+        head.addSpacing(14)
         head.addWidget(self.pc, 1)
         head.addWidget(own)
 
         self.rec = QLabel(wordWrap=True)
         self.rec_why = QLabel(wordWrap=True, objectName="muted")
-        self.rec_btn = QPushButton("Show it", objectName="small")
+        self.rec_why.hide()
+        self.why_btn = QPushButton("Why this model?", objectName="linkbtn", checkable=True)
+        self.why_btn.toggled.connect(self.rec_why.setVisible)
+        self.rec_btn = QPushButton("Show model", objectName="small")
         self.rec_btn.clicked.connect(lambda: self.show_family(self.cat["recommendation"]["family"],
                                                               self.cat["recommendation"]["model"]))
         rec_top = QHBoxLayout()
         rec_top.addWidget(self.rec, 1)
+        rec_top.addWidget(self.why_btn)
         rec_top.addWidget(self.rec_btn)
         rec_box = QFrame(objectName="recbox")
         rl = QVBoxLayout(rec_box)
+        rl.setContentsMargins(14, 10, 14, 10)
         rl.addLayout(rec_top)
         rl.addWidget(self.rec_why)
 
-        self.search = QLineEdit(placeholderText="Search models…  (Ctrl+F)", clearButtonEnabled=True)
+        self.search = QLineEdit(placeholderText="Search models    Ctrl+F", clearButtonEnabled=True)
+        self.search.addAction(icon("search", GREY), QLineEdit.ActionPosition.LeadingPosition)
         self.search.textChanged.connect(self.filter_list)
         self.families = QListWidget()
-        self.families.setItemDelegate(Cards(self.families))
+        self.families.setItemDelegate(ModelList(self.families))
         self.families.setMouseTracking(True)
         self.families.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.families.currentItemChanged.connect(self.entry_changed)
-        self.title = QLabel(objectName="title")
+        self.title = QLabel(objectName="title", wordWrap=True)
         self.about = QLabel(wordWrap=True, objectName="muted")
         self.links = QHBoxLayout()
         self.links.setSpacing(6)
         self.warning = QLabel(wordWrap=True, objectName="muted")
         self.sizes = QTreeWidget(rootIsDecorated=False, uniformRowHeights=True)
-        self.sizes.setHeaderLabels(["Size", "Download", "RAM it wants", "On this machine", ""])
+        self.sizes.setHeaderLabels(["Size", "Download", "RAM needed", "On this machine", "Status"])
         self.sizes.currentItemChanged.connect(self.size_changed)
         self.size_about = QLabel(wordWrap=True)
         self.context = QComboBox()
@@ -736,13 +737,14 @@ class Discover(QWidget):
         self.run.finished.connect(self.ended)
         right = QWidget()
         r = QVBoxLayout(right)
-        r.setContentsMargins(8, 0, 0, 0)
+        r.setContentsMargins(18, 0, 0, 0)
+        r.setSpacing(10)
         for x in (self.title, self.about, self.links, self.warning, self.sizes, self.size_about, self.opts, where, go, self.run):
             (r.addLayout if isinstance(x, QHBoxLayout) else r.addWidget)(x)
         split = QSplitter(childrenCollapsible=False)
         left = QWidget()
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setContentsMargins(0, 0, 16, 0)
         lv.addWidget(self.search)
         lv.addWidget(self.families)
         split.addWidget(left)
@@ -752,6 +754,7 @@ class Discover(QWidget):
         self.error.hide()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(16)
         lay.addLayout(head)
         lay.addWidget(rec_box)
         lay.addWidget(self.error)
@@ -772,12 +775,13 @@ class Discover(QWidget):
             QApplication.restoreOverrideCursor()
         pc = self.cat.get("this_pc") or {}
         gpus = ", ".join(f"{g['name']} {g['vram_gb']:.0f} GB" for g in pc.get("gpus", []) if g.get("usable")) or "no usable graphics card"
-        self.pc.setText(f"This machine: {gpus} · {pc.get('ram_gb', ram_gb()):.0f} GB RAM")
+        self.pc.setText(f"{gpus} · {pc.get('ram_gb', ram_gb()):.0f} GB RAM")
         rec = self.cat.get("recommendation") or {}
         self.rec.setText(f"<b>Recommended for this machine:</b> {rec.get('title', '?')} · {rec.get('download_gb', '?')} GB download"
                          if rec else "<b>No recommendation for this machine.</b>")
         self.rec_why.setText(" ".join(t.strip().rstrip(".") + "." for t in [rec.get("why", ""), *rec.get("notes", [])] if t.strip()))
         self.rec_btn.setVisible(bool(rec))
+        self.why_btn.setVisible(bool(self.rec_why.text()))
         rank = lambda f: (f["family"] != rec.get("family"), f["experimental"], not any(s["on_this_pc"] == "fits" for s in f["sizes"]))
         self.fams = {f["family"]: f for f in sorted(self.cat["families"], key=rank)}
         self.context.clear()
@@ -815,11 +819,11 @@ class Discover(QWidget):
                                    "None found for PolyStrata's models." if isinstance(self.community, dict) else
                                    f"Couldn't reach Hugging Face: {self.community}")
             item.setFlags(Qt.ItemFlag.NoItemFlags)
-            item.setData(Cards.SUB, " ")
+            item.setData(ModelList.SUB, " ")
             self.families.addItem(item)
         self.nomatch = QListWidgetItem()
         self.nomatch.setFlags(Qt.ItemFlag.NoItemFlags)
-        self.nomatch.setData(Cards.SUB, " ")
+        self.nomatch.setData(ModelList.SUB, " ")
         self.families.addItem(self.nomatch)
         self.families.blockSignals(False)
         self.filter_list()
@@ -832,13 +836,13 @@ class Discover(QWidget):
         header, matched = None, False
         for i in range(self.families.count() - 1):     # the last item is the no-match line
             item = self.families.item(i)
-            if item.data(Cards.HEADER):
+            if item.data(ModelList.HEADER):
                 header = item
                 item.setHidden(bool(words))
                 continue
             d = item.data(Qt.ItemDataRole.UserRole)
             f = d[1] if d and d[0] == "family" else {}
-            text = " ".join([item.text(), item.data(Cards.SUB) or "", f.get("about") or "", f.get("by") or "",
+            text = " ".join([item.text(), item.data(ModelList.SUB) or "", f.get("about") or "", f.get("by") or "",
                              (d[1].get("repo") or d[1].get("id") or "") if d else ""]).lower()
             hide = bool(words) and (not d or not all(w in text for w in words))
             item.setHidden(hide)
@@ -851,14 +855,14 @@ class Discover(QWidget):
 
     def header(self, text):
         item = QListWidgetItem(text)
-        item.setData(Cards.HEADER, True)
+        item.setData(ModelList.HEADER, True)
         item.setFlags(Qt.ItemFlag.NoItemFlags)
         self.families.addItem(item)
 
     def entry(self, title, sub, chips, data):
         item = QListWidgetItem(title)
-        item.setData(Cards.SUB, sub)
-        item.setData(Cards.CHIPS, chips)
+        item.setData(ModelList.SUB, sub)
+        item.setData(ModelList.CHIPS, chips)
         item.setData(Qt.ItemDataRole.UserRole, data)
         self.families.addItem(item)
 

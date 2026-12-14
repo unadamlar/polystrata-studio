@@ -55,6 +55,8 @@ def kv_formats(ctx):
     """The --kv formats the engine takes for this model and card (engine.cpp refuses the others), and knows of."""
     a = ctx.get("arch")
     ampere = (ctx.get("sm") or 0) >= 8
+    if a in GEMMA4:
+        return ("fp16", "int8", "int8k") if "int8k" in (ctx.get("engine_flags") or ()) else ("fp16",)
     if a in INKLING:
         if sys.platform == "darwin":
             return ("fp16",)
@@ -101,8 +103,10 @@ def section(title, *settings):
 section(
     "Context and conversation memory",
     Setting("--max-context", "Context length", "int", "8192 tokens", ctx_help,
-            "Allow room for the prompt and reply. With a block cache, longer limits reserve more RAM at startup."),
+            "Allow at least 16 tokens and room for the prompt and reply. With a block cache, longer limits reserve more RAM at startup."),
     Setting("--kv", "Conversation memory format", "choice", "fp16",
+            lambda ctx: "Gemma 4 can store both keys and values in 8 bits (int8), or only keys (int8k). "
+            "The latter keeps values at fp16. Either can change answers." if ctx.get("arch") in GEMMA4 else
             "fp16 keeps full precision. q8_0 and fp8 roughly halve VRAM use. q4_0 and nvfp4 use roughly a quarter. "
             "Lower precision can change answers. BasinKV has separate format settings.",
             lambda ctx: "Use q8_0 for a balance of memory and precision." if "q8_0" in kv_formats(ctx) else "",
@@ -138,6 +142,12 @@ section(
     Setting("--basinkv-index", "BasinKV: index type", "choice", "quest",
             "BasinKV only: how it picks the blocks to fetch.", choices=("quest", "sphere"), advanced=True,
             models=QWEN35 + QWEN4 + INKLING),
+    Setting("--basinkv-alpha", "BasinKV Quest radius weight", "float", "automatic",
+            "Controls how Quest ranks memory blocks. Enter 0 to 1, or leave automatic. The engine uses 0.25 "
+            "for attention heads with at least 256 dimensions and 1 otherwise.", advanced=True, models=QWEN35 + QWEN4 + INKLING),
+    Setting("--basinkv-beta", "BasinKV sphere radius weight", "float", "0.10",
+            "Controls how the sphere index ranks memory blocks. Enter zero or more.",
+            advanced=True, models=QWEN35 + QWEN4 + INKLING),
     Setting("--basinkv-kv-quant", "BasinKV: RAM storage format", "choice", "int8",
             "BasinKV only: format of the conversation memory kept in RAM.", choices=("int8", "wht_int4"), advanced=True,
             models=QWEN35 + QWEN4 + INKLING),
@@ -160,7 +170,7 @@ section(
             "also allows drafting with sampling.",
             "On (PolyStrata's default).", "default"),
     Setting("--window", "Draft window", "int", "8 tokens",
-            "Most tokens checked at once while writing, including the known token. 1 turns guessing off. "
+            "Check 1 to 8 tokens at once, including the known token. 0 uses the model default. 1 turns guessing off. "
             "The engine adjusts how many guesses to try as it learns their cost.",
             "Leave unset so the engine can try wider windows when all experts fit in VRAM.", "default"),
     Setting("--lookup", "Repeat lookup", "int", "3 (0 = off)",
@@ -226,7 +236,7 @@ section(
             "cores; or a list like 2,4,6-9. Can help on CPUs with mixed core types"
             + (", which this one has." if ctx.get("e_threads") else "; this one has a single type.")),
     Setting("--prompt-batch", "Prompt batch size", "int", "1024 tokens",
-            "Prompt tokens read at a time. Larger can read long prompts faster, at about 1.4 MB of VRAM per token.",
+            "Read 1 to 4096 prompt tokens at a time. Larger batches can read long prompts faster, at about 1.4 MB of VRAM per token.",
             "Leave unset.", "default"),
     Setting("--prompt-int8", "Faster prompts on RTX 20 cards", "flag", "off",
             "For NVIDIA RTX 20 series cards: reads prompts with 8-bit math, as newer cards already do. Faster prompts; "
@@ -375,6 +385,10 @@ section(
     Setting("cfg:reasoning_budget_tokens", "Thinking token cap", "int", "no cap",
             "A hard limit: the server cuts the thinking off after this many tokens, closes it with \"time to give my "
             "answer\", and lets the model answer.", ""),
+    Setting("cfg:preserve_thinking", "Keep earlier thinking", "cbool", "use the model template",
+            "On asks supported templates to keep reasoning from earlier turns, which can use more context. "
+            "Off leaves the choice to the template. Qwen4 keeps earlier thinking unless a request disables it.",
+            advanced=True),
     Setting("cfg:thinking_max_codeblocks", "Code blocks during thinking", "int", "0 = unlimited",
             "End thinking after this many complete fenced code blocks and move on to the answer."),
     Setting("cfg:script_filter", "Writing system filter", "choice", "off",
@@ -407,7 +421,7 @@ section(
     Setting("sampling:penalty_last_n", "Penalty window", "int", "client decides",
             "How many recent tokens the penalties look at.", advanced=True),
     Setting("sampling:seed", "Seed", "int", "random",
-            "Fixed seed for repeatable sampled answers."),
+            "Positive whole number for repeatable sampled answers."),
     Setting("cfg:fit_max_tokens", "Shorten reply limit to fit", "cbool", "on",
             "If a request asks for more reply tokens than the context has left, shorten the limit instead of "
             "refusing (off = refuse like llama.cpp).", "On.", "default"),

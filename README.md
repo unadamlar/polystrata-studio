@@ -79,7 +79,7 @@ The app keeps no model list or install logic of its own. It uses what PolyStrata
 - the run configs in `terminal/strata-*.json`;
 - the server’s `/health`, `/status` and `/metrics` endpoints, plus `POST /v1/cache/flush` when you save the cache.
 
-Your settings changes are saved in the config's `user_args`, which PolyStrata's setup keeps when it rewrites a config.
+Studio reads engine flags and server settings from the model’s run config. It checks `args` against `args_written` so edits made since setup take precedence over older `user_args`. Studio records engine overrides in `user_args` and keeps server settings in their own fields.
 
 ## Files
 
@@ -96,6 +96,7 @@ For testing, `POLYSTRATA_UNIT` changes the systemd unit name the app uses (defau
 ## Recommendation sources
 
 - The installed engine’s `--help` gives flag defaults and recommends protecting two top experts when applying routing bias. The last setup choices come from `args_written` in the selected model’s config.
+- The [engine’s block cache calculation](https://github.com/simplexai-labs/PolyStrata/blob/f145c0a4f0c425ba4e3e44ed4b2c8e17cddbd2cd/engine/src/poly/main.cpp#L5752-L5765) and [context check](https://github.com/simplexai-labs/PolyStrata/blob/f145c0a4f0c425ba4e3e44ed4b2c8e17cddbd2cd/engine/src/poly/engine.cpp#L8067-L8076) explain when Qwen4 leaves the cache off. With 4,096 blocks, the context must exceed 22,528 tokens.
 - [PolyStrata’s Qwen4 guide](https://github.com/simplexai-labs/PolyStrata/blob/f145c0a4f0c425ba4e3e44ed4b2c8e17cddbd2cd/docs/models/qwen4.md) covers model-card sampling, parallel drafting and the choice between BasinKV and the block cache. [The Mac guide](https://github.com/simplexai-labs/PolyStrata/blob/f145c0a4f0c425ba4e3e44ed4b2c8e17cddbd2cd/docs/MAC.md#partial-cache-strata-poly-decode-controls) covers snapshot precision with a partial cache.
 - [PolyStrata’s Inkling 2 guide](https://github.com/simplexai-labs/PolyStrata/blob/f145c0a4f0c425ba4e3e44ed4b2c8e17cddbd2cd/docs/models/inkling.md) covers GPU scheduling and small cards. [The engine](https://github.com/simplexai-labs/PolyStrata/blob/f145c0a4f0c425ba4e3e44ed4b2c8e17cddbd2cd/engine/src/poly/inkling2.cpp#L140-L168) limits Inkling to 15 batch slots and falls back to one request at a time with q8_0 or q4_0.
 - Studio’s own suggestions are in `schema.py` and `Manager.update_recommendations`. These include the general preference for q8_0 and the optional Qwen4 draft word list and 4-bit draft head.

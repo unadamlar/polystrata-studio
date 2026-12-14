@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QF
                              QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from schema import NOT_SHOWN, QWEN4, QWEN4_SAMPLING, SECTIONS, SETUP_FLAGS  # noqa: E402
+from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING, SECTIONS, SETUP_FLAGS  # noqa: E402
 from installer import NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, SetupRun, Welcome, interrupt, start_setup, venv_python  # noqa: E402
 from look import AMBER, GREEN, GREY, RED, Cards, style  # noqa: E402
 
@@ -366,13 +366,20 @@ def context(c):
         files = [f for f in shards(m) if f.is_file()]
         ctx["model_mib"] = sum(f.stat().st_size for f in files) >> 20
         ctx["model_ctx"] = gguf_value(m, ".context_length") if files else None
-        ctx["arch"] = gguf_value(m, "general.architecture") if files else c.get("arch")
+        ctx["arch"] = (gguf_value(m, "general.architecture") if files else None) or c.get("arch")
         # free RAM as the engine sees it at load: what's free now plus what a running engine holds
         engine = Path(c.get("exe", "strata-poly")).name
         held = sum(q.info["memory_info"].rss for q in psutil.process_iter(["name", "memory_info"])
                    if q.info["name"] == engine and q.info["memory_info"])
         ctx["ram_free_mib"] = (psutil.virtual_memory().available + held) >> 20
     if c and poly(c):
+        if c.get("backend") in ("hip", "sycl"):
+            ctx["sm"] = None
+        if ctx.get("arch") in INKLING and (ctx["sm"] or sys.platform == "darwin"):
+            try:
+                ctx["inkling_bell"] = INKLING_BELL[4:].encode() in (TERM / "data/settings-register.json").read_bytes()
+            except OSError:
+                pass
         ctx["setup"] = parse_args(c.get("args_written"))[1]
         try:
             mtime = Path(c["exe"]).stat().st_mtime
@@ -489,6 +496,11 @@ def parse_args(args, known=True):
     setup, vals, other = [], {}, []
     for chunk in groups(args):
         key = chunk[0]
+        if known and key == "--slots":
+            key = "--batch"
+        if known and key in ("--loop-bf16", "--no-loop-bf16"):
+            vals["--loop-bf16"] = "on" if key == "--loop-bf16" else "off"
+            continue
         if known and key.startswith("--batch-mtp="):
             key, mode = key.split("=", 1)
             chunk = [key, mode]
@@ -508,7 +520,13 @@ def parse_args(args, known=True):
 
 def stored_value(cfg, key, vals):
     """A setting's value as the row shows it: None (default), True (a flag), or text."""
+    if key == INKLING_BELL:
+        value = (cfg.get("env") or {}).get(key[4:])
+        return None if value is None else "on" if str(value) == "1" else "off"
     if key.startswith("--"):
+        if key == "--batch" and key not in vals and poly(cfg):
+            parallel = cfg.get("parallel")
+            return str(parallel) if isinstance(parallel, int) and parallel > 1 else None
         name = CONFIG_ALIASES.get(key)
         if name and cfg.get(name) is not None and poly(cfg):
             override = key.startswith("--shared-prefix-") or key == "--conversation-cache-dir" or (
@@ -537,6 +555,8 @@ def stored_value(cfg, key, vals):
 
 def typed(setting, text):
     """Text from a row, as the config stores it."""
+    if setting.key == "cfg:reasoning_effort" and re.fullmatch(r"0(?:\.\d+)?", text):
+        return float(text)
     if setting.key == "cfg:reasoning_loop_recovery" and text == "off":
         return False
     if setting.kind == "cbool":
@@ -550,7 +570,10 @@ def typed(setting, text):
     return text
 
 
-def validate_settings(v):
+def validate_settings(v, arch=None):
+    max_batch = 15 if arch in INKLING else 16
+    if not 0 <= int(v.get("--batch", 0)) <= max_batch:
+        raise ValueError(f"Parallel requests must be 0 to {max_batch} for this model.")
     if "--draft-vocab-file" in v and "--draft-vocab" in v:
         raise ValueError("Choose either Draft word list or Draft vocabulary. Reset the other one.")
     if "--basinkv" in v:
@@ -656,12 +679,17 @@ def outside_server():
     return None
 
 
-def get_json(port, path, key=None):
+def get_json(port, path, key=None, *, post=False):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"Authorization": f"Bearer {key}"} if key else {})
+    if post:
+        req.add_header("Content-Type", "application/json")
+        req.data = b"{}"
     try:
-        with urllib.request.urlopen(req, timeout=0.5) as r:
+        with urllib.request.urlopen(req, timeout=10 if post else 0.5) as r:
             return json.load(r)
     except (OSError, ValueError):
+        if post:
+            raise
         return None
 
 
@@ -835,6 +863,8 @@ class Row(QFrame):
             self.fits = False
         if s.key == "--hc-fp8" and (ctx.get("sm") or 0) < 8.9:
             self.fits = False
+        if s.key == INKLING_BELL:
+            self.fits = self.fits and ctx.get("inkling_bell", False)
         if s.key in NEW_SERVER_KEYS:
             self.fits = s.key in ctx.get("server_keys", ())
         d = self.t["default"]
@@ -851,13 +881,14 @@ class Row(QFrame):
                 w.blockSignals(False)
         elif s.kind not in ("flag", "noflag"):
             self.w.setPlaceholderText(str(d))
-        default = "Engine default" if s.key.startswith("--") else "Server default"
+        default = "Engine default" if s.key.startswith(("--", "env:")) else "Server default"
         notes = [self.t["help"], f"<b>{default}</b> · {d}"]
         self.reference = ""
         if ctx.get("arch") in QWEN4 and s.key in QWEN4_SAMPLING:
             self.reference = f"Qwen4 model card · {QWEN4_SAMPLING[s.key]}"
-        if s.key in ("--kv", "--max-context") and s.key in ctx.get("setup", {}):
-            self.reference = f"Last PolyStrata setup · {ctx['setup'][s.key]}"
+        setup = ctx.get("setup", {})
+        if s.key in ("--kv", "--max-context", "--attn-requant", "--loop-bf16", "--tail-skip") and s.key in setup:
+            self.reference = f"Last PolyStrata setup · {setup[s.key]}"
         self.help_lbl.setText("<br>".join(notes))
         self.base_rec = self.t["rec"], self.t["rec_value"], "Studio"
         self.show_recommendation()
@@ -982,7 +1013,7 @@ class Section(QWidget):
             vis = (r.fits or r.is_changed()) and r.matches(text) \
                 and (advanced or not r.s.advanced or r.is_changed() or r.off_rec() or bool(text)) \
                 and (not only_changed or r.is_changed()) and (not only_off_rec or r.off_rec()) \
-                and (engine or not r.s.key.startswith("--"))
+                and (engine or not r.s.key.startswith(("--", "env:")))
             if r.filtered != only_off_rec:
                 r.filtered = only_off_rec
                 r.fold(r.info.isChecked())
@@ -1038,6 +1069,11 @@ class Manager(QWidget):
         self.start_btn.clicked.connect(self.start)
         self.stop_btn.clicked.connect(self.stop)
         self.chat_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{self.srv.get('port')}/")))
+        self.flushing = False
+        self.flush_btn = QPushButton("Save chat cache to disk")
+        self.flush_btn.setToolTip("Save completed chats in the running model’s configured cache folders. "
+                                  "Active replies can be skipped. Cache files contain private conversation data.")
+        self.flush_btn.clicked.connect(self.flush_cache)
         run = QHBoxLayout()
         run.addWidget(self.start_btn, 1)
         run.addWidget(self.stop_btn)
@@ -1064,7 +1100,7 @@ class Manager(QWidget):
             b.clicked.connect(lambda _, i=i: self.show_discover() if i else self.pages.setCurrentIndex(0))
             self.nav.append(b)
         side, side_lay = card("sidebar", brand, *self.nav, QLabel("MY MODELS", objectName="caption"), self.models, run,
-                              self.chat_btn)
+                              self.chat_btn, self.flush_btn)
         side_lay.insertSpacing(1, 8)
         side_lay.insertSpacing(4, 8)
         self.models.itemClicked.connect(lambda _: self.pages.setCurrentIndex(0))   # a model card opens its page
@@ -1339,7 +1375,7 @@ class Manager(QWidget):
                 self.other.toPlainText() if other != self.loaded[1] else None)
 
     def busy(self):
-        return self.proc is not None or self.discover.run.running() or self.pictures_run.running()
+        return self.flushing or self.proc is not None or self.discover.run.running() or self.pictures_run.running()
 
     def select_model(self, row, force=False):
         if not force and row != self.cur and self.dirty() and QMessageBox.question(
@@ -1354,6 +1390,7 @@ class Manager(QWidget):
         self.cur = row
         self.loading = True
         ctx = context(c)
+        self.arch = ctx.get("arch")
         for r in self.rows.values():
             r.apply(ctx)
         setup, vals, other = parse_args(effective_args(c), poly(c))
@@ -1496,9 +1533,17 @@ class Manager(QWidget):
                 row.show_recommendation(recommendation)
 
         basin = rows["--basinkv"].get()
-        suggest("--kv", ("Leave at fp16. BasinKV uses its own GPU and RAM formats.", "default") if basin else None)
-        blocked = basin or rows["--kv-whole"].get() or rows["--kv-resident"].get() not in (None, "0") or (
-            rows["--batch"].get() not in (None, "0"))
+        parallel = rows["--batch"].get() not in (None, "0")
+        if basin:
+            suggest("--kv", ("Leave at fp16. BasinKV uses its own GPU and RAM formats.", "default"))
+        elif self.arch in INKLING and parallel:
+            reset = rows["--kv"].get() in ("q8_0", "q4_0")
+            suggest("--kv", ("Parallel Inkling replies need fp16 or supported fp8.", "default" if reset else ""), "PolyStrata")
+        else:
+            suggest("--kv")
+        suggest(INKLING_BELL, ("Leave off for normal use. GPU scheduling is experimental.",
+                               "off" if rows[INKLING_BELL].get() == "on" else ""), "PolyStrata")
+        blocked = basin or rows["--kv-whole"].get() or rows["--kv-resident"].get() not in (None, "0") or parallel
         suggest("--kv-block-cache", ("Leave off with the selected memory or parallel settings.", "default")
                 if blocked else None)
         disabled = rows["--no-draft"].get() or rows["--window"].get() == "1" or (
@@ -1530,7 +1575,7 @@ class Manager(QWidget):
         self.update_recommendations()
         n = sum(r.is_changed() for r in self.rows.values())
         engine = poly(self.selected()[1])
-        m = sum(r.off_rec() and (engine or not k.startswith("--")) for k, r in self.rows.items())
+        m = sum(r.off_rec() and (engine or not k.startswith(("--", "env:"))) for k, r in self.rows.items())
         self.off_count = m
         self.only_off_rec.setText(f"Not recommended ({m})")
         self.summary.setText(f"<b>{n}</b> setting{'s' if n != 1 else ''} differ from PolyStrata's defaults "
@@ -1553,11 +1598,28 @@ class Manager(QWidget):
         c = json.loads(json.dumps(c))                 # edit a copy: a refused save leaves the loaded config as it was
         try:
             other = shlex.split(self.other.toPlainText())
-            validate_settings({k: value for k, r in self.rows.items() if (value := r.get()) is not None})
-            setup, _, _ = parse_args(effective_args(c), poly(c))
+            validate_settings({k: value for k, r in self.rows.items() if (value := r.get()) is not None}, self.arch)
+            setup, flags, _ = parse_args(effective_args(c), poly(c))
             args, sampling = list(setup), dict(c.get("sampling") or {})
             for key, r in self.rows.items():
                 v = r.get()
+                if key == INKLING_BELL:
+                    if v != self.loaded[0][key]:
+                        if v is None:
+                            c["env"].pop(key[4:], None)
+                            if not c["env"]:
+                                del c["env"]
+                        else:
+                            c.setdefault("env", {})[key[4:]] = "1" if v == "on" else "0"
+                    continue
+                if key == "--loop-bf16":
+                    if v is not None:
+                        args.append(key if v == "on" else "--no-loop-bf16")
+                    continue
+                if key == "--batch" and poly(c) and "parallel" in c and key not in flags:
+                    if v != self.loaded[0][key]:
+                        c["parallel"] = max(1, int(v or 1))
+                    continue
                 if key.startswith("--"):
                     name = CONFIG_ALIASES.get(key)
                     if name in c and poly(c):
@@ -1650,9 +1712,10 @@ class Manager(QWidget):
                 v = "on" if v else "off"
             elif v is not None and not isinstance(v, bool):
                 v = str(v).strip()
-            # another engine takes none of strata-poly's flags; a list takes only what it offers for this model
-            ok = v is not None and r.fits and (engine or not k.startswith("--")) \
-                and (r.s.kind not in ("choice", "cbool") or r.w.findText(v) > 0) \
+            numeric_effort = (k == "cfg:reasoning_effort" and self.arch in INKLING and v
+                              and re.fullmatch(r"0(?:\.\d+)?", v) and float(v) <= 0.99)
+            ok = v is not None and r.fits and (engine or not k.startswith(("--", "env:"))) \
+                and (r.s.kind not in ("choice", "cbool") or numeric_effort or r.w.findText(v) > 0) \
                 and (r.s.kind != "slider" or v.isdigit())
             r.set(v if ok else None)
             if ok:              # a number field holding text, a switch given a word, a slider below its range
@@ -1888,6 +1951,33 @@ class Manager(QWidget):
         self.setEnabled(True)
         self.timer.start()
 
+    def flush_cache(self):
+        port, key, label = self.srv["port"], self.srv["key"], self.srv["label"]
+        self.flushing = True
+        self.update_buttons()
+
+        def done(result):
+            self.flushing = False
+            self.update_buttons()
+            status = result.get("status") if isinstance(result, dict) else None
+            if status in ("ok", "partial") and "flushed" in result and "skipped" in result:
+                saved, skipped = result["flushed"], result["skipped"]
+                message = f"Saved {saved} chat{'s' if saved != 1 else ''}. Skipped {skipped}."
+                if result.get("timed_out") or status == "partial":
+                    message += " The save was incomplete. Try again when the model is idle."
+                elif not saved and not skipped:
+                    message = ("No chats saved. Check the cache folders and minimum chat length under "
+                               "Reusing earlier prompts. Restart after changing settings.")
+            elif status == "busy":
+                message = "The model is busy. Try again after the reply finishes."
+            elif status in ("unsupported", "not_loaded"):
+                message = "The running model can’t save its cache. Check that the engine is updated and loaded."
+            else:
+                message = f"Couldn’t confirm the cache save. {result if isinstance(result, Exception) else ''}"
+            QMessageBox.information(self, f"Chat cache · {label}", message)
+
+        self.background.run(lambda: get_json(port, "/v1/cache/flush", key, post=True), done)
+
     def poll(self):
         state, name, when, app_pid = service()
         source, pid = ("app" if state in ("active", "activating") else None), None
@@ -1903,7 +1993,15 @@ class Manager(QWidget):
             loaded_p, loaded_c = next(((q, d) for q, d in self.cfgs if d.get("model_name") == health.get("model")),
                                       (started_p, started_c))
         label = label_of(loaded_p, loaded_c) if loaded_c else (health or {}).get("model") or name or "?"
+        # Only /metrics reports engine capabilities. Read it once per model load.
+        running = (started_at, port, health.get("model")) if health and health.get("loaded") else None
+        can_flush = self.srv.get("can_flush") if running and running == self.srv.get("running") else None
+        if running and can_flush is None:
+            metrics = get_json(port, "/metrics", key)
+            if metrics:
+                can_flush = (metrics.get("engine") or {}).get("cache_flush") == 1
         self.srv = {"source": source, "pid": pid, "port": port, "health": health, "loaded": loaded_p if source else None,
+                    "key": key, "running": running, "can_flush": can_flush,
                     "label": label, "state": state, "since": started_at}
 
         chip = ("FAILED", "failed") if state == "failed" else ("STOPPED", "") if not source else \
@@ -1984,6 +2082,9 @@ class Manager(QWidget):
         self.start_btn.setToolTip("Files are missing (see the red box)" if c and problems(c) else "")
         self.stop_btn.setEnabled(bool(src) and not busy)
         self.chat_btn.setEnabled(bool(self.srv.get("health")))
+        self.flush_btn.setVisible(bool(self.srv.get("can_flush")))
+        self.flush_btn.setEnabled(not busy)
+        self.flush_btn.setText("Saving chat cache…" if self.flushing else "Save chat cache to disk")
         for b in self.maint:
             b.setEnabled(not busy)
         self.remove_btn.setEnabled(bool(c) and not busy)

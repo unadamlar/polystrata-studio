@@ -4,7 +4,7 @@ Sources: `strata-poly --help` (engine flags and defaults), serve/runconfig.py an
 (server keys), the engine source (defaults it computes), and the model's own file (trained context length).
 
 key:  "--flag" = engine flag in the config's "args"; "cfg:name" = top-level config key; "sampling:name" = key of
-      the config's "sampling" block.
+      the config's "sampling" block; "env:name" = key in the engine's environment.
 kind: flag (on when present) | noflag (on when ABSENT, e.g. MTP = no --no-draft) | int | float | text | choice | cbool
       (config true/false) | slider (int with range lo..hi; at the default value it counts as unset).
 default, help, rec, rec_value, lo, hi: text, or a function of the context the manager reads for the selected model
@@ -48,14 +48,20 @@ def ctx_help(ctx):
 
 # model types (GGUF general.architecture) as the engine names them
 QWEN35, QWEN4, INKLING, GEMMA4 = ("qwen35moe", "clover_moe"), ("qwen4exp",), ("inkling2", "inkling2_loop"), ("gemma4",)
+INKLING_BELL = "env:STRATA_POLY_INKLING_BELL_MULTI"
 
 
 def kv_formats(ctx):
     """The --kv formats the engine takes for this model and card (engine.cpp refuses the others), and knows of."""
     a = ctx.get("arch")
-    big = a in QWEN35 + QWEN4 + INKLING
+    ampere = (ctx.get("sm") or 0) >= 8
+    if a in INKLING:
+        if sys.platform == "darwin":
+            return ("fp16",)
+        return ("fp16", "q8_0") + (("q4_0", "fp8") if ampere else ())
+    big = a in QWEN35 + QWEN4
     return (("fp16",) + (("q8_0",) if big or a in ("kolibri1", "flint", "lfm2moe", "laguna") else ())
-            + (("q4_0",) if big else ()) + (("nvfp4",) if a in QWEN4 and (ctx.get("sm") or 0) >= 8
+            + (("q4_0",) if big else ()) + (("nvfp4",) if a in QWEN4 and ampere
                and "nvfp4" in (ctx.get("engine_flags") or {"nvfp4"}) else ()))
 
 
@@ -97,7 +103,7 @@ section(
     Setting("--max-context", "Context length", "int", "8192 tokens", ctx_help,
             "Allow room for the prompt and reply. With a block cache, longer limits reserve more RAM at startup."),
     Setting("--kv", "Conversation memory format", "choice", "fp16",
-            "fp16 keeps full precision. q8_0 roughly halves VRAM use. q4_0 and nvfp4 use roughly a quarter. "
+            "fp16 keeps full precision. q8_0 and fp8 roughly halve VRAM use. q4_0 and nvfp4 use roughly a quarter. "
             "Lower precision can change answers. BasinKV has separate format settings.",
             lambda ctx: "Use q8_0 for a balance of memory and precision." if "q8_0" in kv_formats(ctx) else "",
             lambda ctx: "q8_0" if "q8_0" in kv_formats(ctx) else "", choices=kv_formats),
@@ -154,8 +160,9 @@ section(
             "also allows drafting with sampling.",
             "On (PolyStrata's default).", "default"),
     Setting("--window", "Draft window", "int", "8 tokens",
-            "Most tokens checked at once while writing: the known one plus guesses. 1 turns guessing off.",
-            "Leave unset.", "default"),
+            "Most tokens checked at once while writing, including the known token. 1 turns guessing off. "
+            "The engine adjusts how many guesses to try as it learns their cost.",
+            "Leave unset so the engine can try wider windows when all experts fit in VRAM.", "default"),
     Setting("--lookup", "Repeat lookup", "int", "3 (0 = off)",
             "Also guesses the next words by finding an earlier place where the last few words appeared. Helps with "
             "code and quoted text.", "Leave unset.", "default"),
@@ -254,8 +261,8 @@ section(
                "Use free VRAM instead of the Windows budget. Older engines require Claim VRAM once. Only for "
                "a graphics card with no monitor attached.", "Off.", "default", advanced=True)] if sys.platform == "win32" else []),
     Setting("--expert-swaps", "Expert swaps while writing", "int",
-            lambda ctx: "64, fewer when the card's PCIe link measures slower (0 = fixed cache)" if ctx.get("sm")
-            else "64 (0 = fixed cache)",
+            lambda ctx: ("128" if ctx.get("arch") in INKLING and sys.platform != "darwin" else "64")
+            + (", fewer on slower PCIe links" if ctx.get("sm") else "") + " (0 = fixed cache)",
             "How many often-used model parts may move into VRAM while it writes, replacing ones used less.",
             "Leave unset.", "default", advanced=True),
     Setting("--no-gpu-experts", "Keep experts off the GPU", "flag", "off",
@@ -264,10 +271,12 @@ section(
             "For models with an engram (PLE) table: reads it straight from disk with a small cache instead of "
             "through the file cache. Saves RAM. New and opt-in.", models=QWEN4),
     Setting("--cold-lut-cache", "Repacked expert cache", "text", "auto",
-            "Both LUT modes cache repacked weights beside the GGUF. Enter a file path to move the cache or off for RAM only.",
+            "For both LUT modes, auto saves repacked weights beside the GGUF. Enter off for RAM only, or a file path "
+            "to move the cache. The engine treats on and 1 as file names. RAM use counts against the expert budget.",
             advanced=True),
     Setting("--pool-uncached", "Bypass file cache for experts", "flag", "off",
-            "On Linux and macOS, read experts directly into the RAM budget set above.", advanced=True),
+            "With a fixed RAM budget, Linux and macOS read experts directly into the space left after repacking. "
+            "Windows uses cached reads even when this is on.", advanced=True),
     Setting("--prefill-prefetch", "Read experts ahead", "flag", "off",
             "Ask the operating system to read upcoming expert data while processing a prompt.", advanced=True),
     *([Setting("--swap-adaptive", "Adapt swaps to free RAM", "flag", "off",
@@ -316,7 +325,8 @@ section(
             "bf16 halves the RAM for recurrent state, with less precision.",
             "Keep f32 unless checkpoint RAM is limiting chat length.", choices=("f32", "bf16"), advanced=True),
     Setting("--park-checkpoints", "Checkpoints per parked chat", "int", "0 = all",
-            "Keep 2 to 64 per chat to save RAM. Shared prefixes are kept separately.",
+            "Keep 2 to 64 per chat to save RAM. Shared prefixes are kept separately. "
+            "The limit also applies when saving parked chats to disk.",
             "Keep all unless parked chats use too much RAM.", advanced=True),
     Setting("--shared-prefix-mib", "Shared prompt cache (MiB)", "int", "0 = off",
             "Reuse the start of prompts across requests, including parallel chats.",
@@ -327,7 +337,8 @@ section(
             "When the parked chat RAM cache fills, save evicted chats to disk. Requires a RAM cache. "
             "Use a private folder. Files contain conversation data.", advanced=True),
     Setting("--conversation-cache-disk-dir", "Background chat cache folder", "text", "off",
-            "Save conversations to disk in the background. Use a private folder. Files contain conversation data."),
+            "Save conversations in the background. Use a private folder. Files contain conversation data. "
+            "On supported engines, Save chat cache to disk also saves completed chats before you stop the model."),
     Setting("--conversation-cache-disk-mib", "Chat disk budget (MiB)", "int", "16384 background, 2048 overflow",
             "Limit disk space for cached conversations. Requires a chat cache folder."),
     Setting("--conversation-cache-disk-queue-mib", "Pending chat writes (MiB)", "int", "4096",
@@ -346,7 +357,10 @@ section(
 
 section(
     "Replies and thinking",
-    Setting("cfg:reasoning_effort", "Default thinking level", "choice", "high",
+    Setting("cfg:reasoning_effort", "Default thinking level", "choice",
+            lambda ctx: "low for Q2, otherwise 0.4" if ctx.get("arch") in INKLING else "high",
+            lambda ctx: "Inkling 2 uses low (0.2) for Q2 and medium (0.4) for other sizes. Choose none for direct replies."
+            if ctx.get("arch") in INKLING else
             "How much the model thinks before answering, for requests that don't name a level (a request's own level "
             "always wins). It reaches the model as a line in the prompt: models with thinking levels (Qwen4 and some "
             "others) have a prompt format that starts with \"Reasoning effort is set to high.\" (or low, xhigh), and "
@@ -354,7 +368,10 @@ section(
             "long at low, or skip thinking at high when a task looks simple. off works differently: the server closes "
             "the thinking block before the model starts, so it answers right away. For a hard limit, use the "
             "thinking token cap below.",
-            "Leave unset for normal thinking. Use off for direct replies.", "default", choices=("off", "low", "high", "xhigh")),
+            lambda ctx: "" if ctx.get("arch") in INKLING else "Leave unset for normal thinking. Use off for direct replies.",
+            lambda ctx: "" if ctx.get("arch") in INKLING else "default",
+            choices=lambda ctx: ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+            if ctx.get("arch") in INKLING else ("off", "low", "high", "xhigh")),
     Setting("cfg:reasoning_budget_tokens", "Thinking token cap", "int", "no cap",
             "A hard limit: the server cuts the thinking off after this many tokens, closes it with \"time to give my "
             "answer\", and lets the model answer.", ""),
@@ -428,9 +445,16 @@ section(
             "Other names the server answers to, comma separated (for clients that insist on a model name).",
             advanced=True),
     Setting("--batch", "Parallel requests", "int", "0 = one at a time",
-            "Answers up to N requests together (at most 16), for example two apps at the same time. Each takes its "
-            "own conversation memory.", "Leave unset unless two apps often send requests at once.",
+            lambda ctx: "Inkling 2 accepts up to 15 batch slots on NVIDIA or Mac. Use fp16 or supported fp8, "
+            "without an external drafter or split layers. Otherwise it answers one request at a time."
+            if ctx.get("arch") in INKLING else
+            "Answers up to N requests together (at most 16). Each takes its own conversation memory.",
+            "Leave unset unless two apps often send requests at once.",
             "default"),
+    Setting(INKLING_BELL, "GPU scheduling for parallel Inkling replies", "cbool", "off",
+            "Experimental. The GPU schedules work for experts outside VRAM during parallel replies. "
+            "Use one NVIDIA GPU or Apple Silicon, fp16 or supported fp8, no drafter, and no skipped or biased experts. "
+            "On Mac, turn off expert deferral too. NVIDIA testing is still pending.", advanced=True, models=INKLING),
     Setting("--batch-mtp", "Draft parallel replies", "choice", "off",
             "With parallel requests and a draft layer, guess ahead for each reply. Auto checks how often experts "
             "are already in VRAM. PolyStrata’s Qwen4 guide uses on to draft across concurrent MTP requests.",
@@ -474,6 +498,13 @@ section(
 
 section(
     "Answer-changing speedups (lower quality)",
+    Setting("--attn-requant", "Compress Inkling attention weights", "choice", "file precision",
+            "Repack attention weights at load. PolyStrata setup uses q5_k when the GPU cannot hold all experts. "
+            "Choose off to keep the original precision.",
+            choices=("off", "q5_k", "q6_k", "q5_0", "q4_0", "iq4_nl"), advanced=True, models=INKLING),
+    Setting("--loop-bf16", "Smaller Inkling loop controllers", "choice", "off",
+            "Use 16-bit loop controllers to reduce memory traffic. Setup enables this when the GPU cannot hold all experts.",
+            advanced=True, models=INKLING),
     Setting("--tail-skip", "Skip low-ranked experts", "int", "0 = off",
             "Skips RAM-held experts that every token ranks low. Faster; answers change a little.",
             "Off unless you test answer quality.", "default"),

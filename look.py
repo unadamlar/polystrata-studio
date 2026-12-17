@@ -55,7 +55,7 @@ QLineEdit:hover, QComboBox:hover, QSpinBox:hover { border-color: #3a3a44; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus { border-color: ACCENT; }
 QComboBox::drop-down { border: none; width: 18px; }
 QWidget#benchmark QComboBox::drop-down { width: 28px; }
-QWidget#benchmark QComboBox::down-arrow { image: url(CHEVRON_DOWN); width: 12px; height: 8px; }
+QWidget#benchmark QComboBox::down-arrow, QComboBox#profile::down-arrow { image: url(CHEVRON_DOWN); width: 12px; height: 8px; }
 QWidget#benchmark QSpinBox::up-button, QWidget#benchmark QSpinBox::down-button { width: 26px; border: none; }
 QWidget#benchmark QSpinBox::up-arrow { image: url(CHEVRON_UP); width: 10px; height: 6px; }
 QWidget#benchmark QSpinBox::down-arrow { image: url(CHEVRON_DOWN); width: 10px; height: 6px; }
@@ -145,6 +145,7 @@ class Cards(QStyledItemDelegate):
     """List rows drawn as cards: a title, a muted second line and coloured chips. Rows carry them as item data:
     SUB (text), CHIPS ([(text, colour)]); a row with HEADER set is a section caption."""
     SUB, CHIPS, HEADER = Qt.ItemDataRole.UserRole + 11, Qt.ItemDataRole.UserRole + 12, Qt.ItemDataRole.UserRole + 13
+    SECTION = Qt.ItemDataRole.UserRole + 14
     WRAP = Qt.TextFlag.TextWordWrap
 
     def __init__(self, view):
@@ -174,21 +175,25 @@ class Cards(QStyledItemDelegate):
         if index.data(self.HEADER):
             return QSize(option.rect.width(), 30)
         width = self.parent().viewport().width()
-        return QSize(width, (50 if index.data(self.SUB) else 34) + self.title_extra(option, index, width)[1])
+        h = (50 if index.data(self.SUB) else 34) + self.title_extra(option, index, width)[1]
+        return QSize(width, h + (26 if index.data(self.SECTION) else 0))
 
     def paint(self, p, option, index):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(option.rect).adjusted(2, 2, -2, -2)
-        if index.data(self.HEADER):
+        if index.data(self.HEADER) or index.data(self.SECTION):
             f = QFont(option.font)
             f.setPointSizeF(7.5)
             f.setBold(True)
             p.setFont(f)
             p.setPen(QColor(GREY))
-            p.drawText(r.adjusted(8, 8, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, index.data())
-            p.restore()
-            return
+            p.drawText(QRectF(r.left() + 8, r.top() + 3, r.width() - 8, 22),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, index.data(self.SECTION) or index.data())
+            if index.data(self.HEADER):
+                p.restore()
+                return
+            r.adjust(0, 26, 0, 0)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         if selected or option.state & QStyle.StateFlag.State_MouseOver:
             p.setPen(Qt.PenStyle.NoPen)

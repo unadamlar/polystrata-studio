@@ -18,7 +18,7 @@ import psutil
 from PyQt6.QtCore import QProcess, QSettings, QStandardPaths, Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QDoubleValidator, QFontDatabase, QIcon, QIntValidator, QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                             QLayout, QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                             QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout,
                              QWidget)
 
@@ -84,14 +84,14 @@ def label_of(p, c):
     return c.get("display_name") or c.get("model_name") or p.stem
 
 
-def model_sub(c):
-    """The second line of a model's row: its quantization, size on disk, and engine when it isn't strata-poly."""
+def model_sub(c, label):
     m = model_path(c)
     if not m:
         return Path(str(c.get("exe") or "")).name
     files = [f for f in shards(m) if f.is_file()]
     q = QUANT_IN_NAME.search(Path(m).name)
-    parts = [q.group(1) if q else "", f"{sum(f.stat().st_size for f in files) / 1e9:.1f} GB" if files else "",
+    parts = [q[1] if q and q[1].lower() not in label.lower() else "",
+             f"{sum(f.stat().st_size for f in files) / 1e9:.1f} GB" if files else "",
              "" if poly(c) else Path(str(c.get("exe"))).name + " engine"]
     return " · ".join(x for x in parts if x)
 
@@ -160,6 +160,35 @@ def shards(model):
         return [p]
     n = int(m.group(2))
     return [p.with_name(SHARD.sub(f"-{i:05d}-of-{n:05d}.gguf", p.name)) for i in range(1, n + 1)]
+
+
+def model_key(p, c):
+    """Match the whole set of files, even through links. Unrecognised launch commands stay separate."""
+    m = model_path(c)
+    if not m:
+        return p
+    paths = shards(Path(c.get("cwd") or TERM) / m)
+    key = []
+    for path in paths:
+        try:
+            st = path.stat()
+            key.append((st.st_dev, st.st_ino) if st.st_ino else path.resolve())
+        except OSError:
+            key.append(path.absolute())
+    return tuple(key)
+
+
+def model_family(c):
+    name = Path(model_path(c) or "").name
+    # Keep fine-tunes and quantizations under the same base model.
+    base = re.match(r"(.+?[-_ ]\d+(?:\.\d+)?B(?:[-_ ]A\d+(?:\.\d+)?B)?)(?=[-_. ])", name, re.I)
+    return base[1] if base else c.get("arch") or QUANT_IN_NAME.sub("", name)
+
+
+def profile_context(c):
+    args = by_flag(effective_args(c))
+    ctx = (args.get("--max-context") or args.get("--ctx-size") or [""])[-1]
+    return f"{int(ctx):,} tokens" if ctx.isdigit() else "Default context"
 
 
 def model_missing(c):
@@ -1095,7 +1124,7 @@ class Manager(QWidget):
         super().__init__(objectName="root")
         self.setWindowTitle("PolyStrata Studio")
         self.resize(1440, 900)
-        self.cfgs, self.proc, self.loaded, self.loading, self.cur = [], None, None, False, -1
+        self.cfgs, self.proc, self.loaded, self.loading, self.cur = [], None, None, False, None
         self.srv, self.started_at = {}, None
         self.scanning, self.scanned_for, self.mounts, self.checking = False, None, "", False
         self.background = Background()                      # model file search and update check, off the UI thread
@@ -1108,7 +1137,13 @@ class Manager(QWidget):
         self.models.setItemDelegate(Cards(self.models))
         self.models.setMouseTracking(True)
         self.models.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.models.setDragDropMode(QListWidget.DragDropMode.InternalMove)
+        self.models.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.models.model().rowsMoved.connect(self.models_moved)
         self.models.currentRowChanged.connect(self.select_model)
+        self.profile = QComboBox(objectName="profile", toolTip="Choose the settings to edit and start for this model")
+        self.profile.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.profile.activated.connect(lambda _: self.choose_config(self.profile.currentData()))
         self.start_btn = QPushButton("Start", objectName="primary")
         self.stop_btn, self.chat_btn = QPushButton("Stop"), QPushButton("Open chat")
         self.start_btn.clicked.connect(self.start)
@@ -1144,7 +1179,7 @@ class Manager(QWidget):
                             cursor=Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _, i=i: self.show_discover() if i == 1 else self.pages.setCurrentIndex(i))
             self.nav.append(b)
-        side, side_lay = card("sidebar", brand, *self.nav, QLabel("MY MODELS", objectName="caption"), self.models, run,
+        side, side_lay = card("sidebar", brand, *self.nav, QLabel("MY MODELS", objectName="caption"), self.models, self.profile, run,
                               self.chat_btn, self.flush_btn)
         side_lay.insertSpacing(1, 8)
         side_lay.insertSpacing(5, 8)
@@ -1378,17 +1413,43 @@ class Manager(QWidget):
         keep, edits = self.selected()[0], self.edits()
         self.cfgs = configs()
         self.notice.hide()
+        order = QSettings("polystrata", "manager").value("modelOrder", [], type=list)
+        rank = {name: i for i, name in enumerate(order)}
+        self.cfgs.sort(key=lambda pc: rank.get(pc[0].name, len(rank)))
+        files = {}
+        for p, c in self.cfgs:
+            files.setdefault(model_key(p, c), []).append(p)
+        families = {}
+        self.cards = {}
         self.models.blockSignals(True)
         self.models.clear()
-        for p, c in self.cfgs:
-            self.models.addItem(label_of(p, c))
-            self.models.item(self.models.count() - 1).setData(Cards.SUB, model_sub(c))
+        for paths in files.values():
+            p = keep if keep in paths else paths[0]
+            c = self.by_name(p.name)[1]
+            family = model_family(c)
+            label = label_of(p, c)
+            if len(paths) > 1:
+                label = SHARD.sub("", Path(model_path(c)).name).removesuffix(".gguf")
+            item = QListWidgetItem(label)
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
+            item.paths, item.family, item.active = paths, family, p
+            sub = model_sub(c, label)
+            item.setData(Cards.SUB, " · ".join(filter(None, (sub, f"{len(paths)} configs" if len(paths) > 1 else ""))))
+            families.setdefault(family, []).append(item)
+            self.cards.update(dict.fromkeys(paths, item))
+        self.grouped = len(files) > len(families)
+        for family, items in families.items():
+            for item in items:
+                if family and self.grouped:
+                    short = re.sub("^" + re.escape(family) + "[-_ ]+", "", item.text(), flags=re.I)
+                    item.setText(short or item.text())
+                self.models.addItem(item)
+        self.group_headings()
         self.models.blockSignals(False)
-        names = [p for p, _ in self.cfgs]
-        self.cur = -1
-        self.loaded = None
+        self.cur = self.loaded = None
+        self.profile.hide()
         if self.cfgs:
-            self.models.setCurrentRow(names.index(keep) if keep in names else 0)  # emits select_model
+            self.choose_config(keep if keep in self.cards else self.cfgs[0][0])
         if edits and self.selected()[0] == keep:
             rows, other = edits
             for k, v in rows.items():
@@ -1401,9 +1462,43 @@ class Manager(QWidget):
         self.decorate()
         self.on_change()
 
+    def group_headings(self):
+        for i in range(self.models.count()):
+            item = self.models.item(i)
+            first = not i or self.models.item(i - 1).family != item.family
+            item.setData(Cards.SECTION, (item.family or "Other models") if first and self.grouped else "")
+
+    def remember_models(self):
+        order = []
+        for i in range(self.models.count()):
+            item = self.models.item(i)
+            order.append(item.active.name)
+            order.extend(p.name for p in item.paths if p != item.active)
+        QSettings("polystrata", "manager").setValue("modelOrder", order)
+
+    def models_moved(self, parent, start, end, dest_parent, dest):
+        # Crossing into another family moves the whole group with the dragged row.
+        row = dest - 1 if start < dest else dest
+        items = [self.models.item(i) for i in range(self.models.count())]
+        moved = items[row]
+        target = items[row - 1 if start < dest else row + 1]
+        if moved.family != target.family:
+            families = list(dict.fromkeys(it.family for it in items))
+            families.remove(moved.family)
+            families.insert(families.index(target.family) + (start < dest), moved.family)
+            items.insert(start, items.pop(row))
+            items.sort(key=lambda it: families.index(it.family))
+            self.models.blockSignals(True)
+            for i, it in enumerate(items):
+                if self.models.item(i) is not it:
+                    self.models.insertItem(i, self.models.takeItem(self.models.row(it)))
+            self.models.setCurrentItem(self.cards[self.cur])
+            self.models.blockSignals(False)
+        self.group_headings()
+        self.remember_models()
+
     def selected(self):
-        i = self.models.currentRow()
-        return self.cfgs[i] if 0 <= i < len(self.cfgs) else (None, None)
+        return self.by_name(self.cur.name) if self.cur else (None, None)
 
     def by_name(self, name):
         return next(((p, c) for p, c in self.cfgs if p.name == name), (None, None))
@@ -1427,16 +1522,28 @@ class Manager(QWidget):
                 or self.benchmarks.active())
 
     def select_model(self, row, force=False):
-        if not force and row != self.cur and self.dirty() and QMessageBox.question(
+        item = self.models.item(row)
+        if item:
+            self.choose_config(item.active, force)
+
+    def choose_config(self, p, force=False):
+        if not force and p != self.cur and self.dirty() and QMessageBox.question(
                 self, "PolyStrata", "You have unsaved changes. Discard them?") != QMessageBox.StandardButton.Yes:
-            self.models.blockSignals(True)                  # stay on the model whose settings are on screen
-            self.models.setCurrentRow(self.cur)
-            self.models.blockSignals(False)
+            p = self.cur
+        item = self.cards[p]
+        self.models.blockSignals(True)
+        self.models.setCurrentItem(item)
+        self.models.blockSignals(False)
+        if item.active != p:
+            item.active = p
+            self.remember_models()
+        if p == self.cur and not force:
+            if len(item.paths) > 1:
+                self.profile.setCurrentIndex(item.paths.index(p))
             return
+        self.cur = p
         p, c = self.selected()
-        if not c:
-            return
-        self.cur = row
+        self.show_profiles()
         self.loading = True
         ctx = context(c)
         self.arch = ctx.get("arch")
@@ -1460,6 +1567,19 @@ class Manager(QWidget):
         self.show_problems()
         self.update_buttons()
         self.on_change()
+
+    def show_profiles(self):
+        paths = self.cards[self.cur].paths
+        self.profile.clear()
+        self.profile.setVisible(len(paths) > 1)
+        self.remove_btn.setText("Remove selected configuration" if len(paths) > 1 else "Remove model from list")
+        if len(paths) > 1:
+            lengths = [profile_context(self.by_name(p.name)[1]) for p in paths]
+            for i, (p, length) in enumerate(zip(paths, lengths)):
+                label = length if lengths.count(length) == 1 else f"{length} · {p.stem.removeprefix('strata-')}"
+                self.profile.addItem(label, p)
+                self.profile.setItemData(i, str(p), Qt.ItemDataRole.ToolTipRole)
+            self.profile.setCurrentIndex(paths.index(self.cur))
 
     def show_problems(self):
         p, c = self.selected()
@@ -1503,9 +1623,11 @@ class Manager(QWidget):
                 moved.append(f"{label_of(p, c)} → {new.parent}")
         self.scanned_for = frozenset(p for p, c in self.cfgs if model_missing(c))
         if moved:
+            self.refresh_models()
             self.notice.setText("Found moved model files and updated the settings:<br>" + "<br>".join(moved))
             self.notice.show()
-        self.after_repoint()
+        else:
+            self.show_problems()
 
     def model_folders(self):
         return {Path(model_path(c)).parent for _, c in self.cfgs if model_path(c) and not model_missing(c)}
@@ -1529,14 +1651,6 @@ class Manager(QWidget):
             self.meta_grid.addWidget(key, i, 0, Qt.AlignmentFlag.AlignTop)
             self.meta_grid.addWidget(val, i, 1)
 
-    def after_repoint(self):
-        p, c = self.selected()
-        if c:
-            self.show_files(p, c)
-        self.show_problems()
-        self.decorate()
-        self.update_buttons()
-
     def locate(self):
         p, c = self.selected()
         name = Path(model_path(c)).name
@@ -1552,7 +1666,7 @@ class Manager(QWidget):
                 != QMessageBox.StandardButton.Yes:
             return
         repoint(p, c, Path(path))
-        self.after_repoint()
+        self.refresh_models()
 
     def open_model_folder(self):
         _, c = self.selected()
@@ -1743,7 +1857,8 @@ class Manager(QWidget):
         else:
             c.pop("sampling", None)
         write_config(p, c)
-        self.cfgs[self.models.currentRow()] = (p, c)
+        self.cfgs[self.cfgs.index(self.selected())] = (p, c)
+        self.show_profiles()
         self.loaded = self.current_state()
         self.on_change()
         return True
@@ -2082,7 +2197,7 @@ class Manager(QWidget):
         key = started_c.get("api_key") if started_c else None
         health = get_json(port, "/health", key) if source and port else None
         loaded_p, loaded_c = started_p, started_c
-        if health:                                      # the server can switch models itself: ask it which one
+        if health and (not started_c or started_c.get("model_name") != health.get("model")):
             loaded_p, loaded_c = next(((q, d) for q, d in self.cfgs if d.get("model_name") == health.get("model")),
                                       (started_p, started_c))
         label = label_of(loaded_p, loaded_c) if loaded_c else (health or {}).get("model") or name or "?"
@@ -2155,16 +2270,18 @@ class Manager(QWidget):
 
     def decorate(self):
         """Chips on the list's rows: the loaded model's state, and models that can't start."""
-        for i, (p, c) in enumerate(self.cfgs):
+        for i in range(self.models.count()):
             it = self.models.item(i)
-            chips, tip = [], label_of(p, c)
-            if p == self.srv.get("loaded"):
+            p, c = self.by_name(it.active.name)
+            chips, tip = [], f"{label_of(p, c)}\n{model_path(c) or p}\nDrag to reorder models and families."
+            if self.srv.get("loaded") in it.paths:
                 h = self.srv.get("health")
                 chips = [("Loaded", GREEN) if h and h.get("loaded") else ("Unloaded", GREY) if h else ("Loading", AMBER)]
             elif problems(c):
                 chips, tip = [("Files missing", RED)], "\n".join(problems(c))
             if it.data(Cards.CHIPS) != chips:
                 it.setData(Cards.CHIPS, chips)
+            if it.toolTip() != tip:
                 it.setToolTip(tip)
 
     def update_buttons(self):
@@ -2172,6 +2289,8 @@ class Manager(QWidget):
         busy = self.busy()
         src, loaded = self.srv.get("source"), self.srv.get("loaded")
         self.start_btn.setText("Start" if not src else "Restart" if p == loaded else "Switch to this model")
+        if src and p and p != loaded and loaded in self.cards[p].paths:
+            self.start_btn.setText("Switch configuration")
         self.start_btn.setEnabled(bool(c) and not problems(c) and not busy)
         self.start_btn.setToolTip("Files are missing (see the red box)" if c and problems(c) else "")
         self.stop_btn.setEnabled(bool(src) and not busy)
@@ -2295,9 +2414,8 @@ class Manager(QWidget):
 
     def model_added(self, config):
         self.refresh_models()
-        names = [p for p, _ in self.cfgs]
-        if config and Path(config) in names:
-            self.models.setCurrentRow(names.index(Path(config)))
+        if config and Path(config) in self.cards:
+            self.choose_config(Path(config))
         self.notice.setText("Installed. Press Start to load it.")
         self.notice.show()
 
@@ -2382,8 +2500,9 @@ class Manager(QWidget):
             self.show_update_note()
             p, _ = self.by_name(restart)
             if p and not failed:
-                self.models.setCurrentRow(next(i for i, (q, _) in enumerate(self.cfgs) if q == p))
-                self.start()
+                self.choose_config(p)
+                if self.cur == p:
+                    self.start()
             if studio_code() != STUDIO_CODE and QMessageBox.question(
                     self, "PolyStrata", "PolyStrata Studio was updated. Restart it now?") == QMessageBox.StandardButton.Yes:
                 if self.close():
@@ -2406,7 +2525,10 @@ class Manager(QWidget):
 
     def remove_model(self):
         p, c = self.selected()
-        if not c or QMessageBox.question(self, "PolyStrata", f"Remove {label_of(p, c)} from the list?\n"
+        if not c:
+            return
+        name = f"{p.name} ({profile_context(c)})" if len(self.cards[p].paths) > 1 else label_of(p, c)
+        if QMessageBox.question(self, "PolyStrata", f"Remove {name} from the list?\n"
                                          "Its model files stay on disk; the settings move to terminal/removed-configs.") \
                 != QMessageBox.StandardButton.Yes:
             return

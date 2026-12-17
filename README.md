@@ -5,6 +5,7 @@ An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/Pol
 - install PolyStrata on a machine that doesn't have it yet;
 - download the models that fit the machine;
 - start, stop and switch models;
+- benchmark short and long prompts on the running model;
 - edit engine and server settings;
 - keep PolyStrata up to date.
 
@@ -42,6 +43,14 @@ An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/Pol
 - **Moved model files.** If a model's files are no longer where its settings say, the app searches the home folder and mounted drives and points the settings at the new place.
 - **Updates.** Checks GitHub every hour for new changes to PolyStrata and to this app, shows how many are waiting on the update button, and when it last checked. The update button updates both, then offers to restart the app if it changed.
 
+## Benchmark a model
+
+Start a model, open **Benchmarks** and choose short context (about 512 prompt tokens), long context (about 8,192), or both. Adjust prompt sizes, output limit and runs if needed. Click **Run benchmark**. Leave other chats idle for comparable results.
+
+Studio warms up once, then runs each selected size three times by default. Each prompt asks for a report from field notes and starts with a fresh project ID to avoid reusing the previous prompt. The model's context setting stays unchanged.
+
+**Prefill** and **Generation** are the engine’s rates in tokens per second. **Overall** divides newly read prompt tokens plus output tokens by the full request time. **Total** includes all prompt and output tokens, including any cached input. Expand a summary to see the individual runs behind each median. **Copy results** copies this session’s results before you close Studio.
+
 ## Install
 
 Needs Python 3 with PyQt6 and psutil. NVIDIA or AMD graphics, as PolyStrata itself needs. Made for Linux; Windows support is new and not yet tested on a Windows machine.
@@ -77,7 +86,8 @@ The app keeps no model list or install logic of its own. It uses what PolyStrata
 - the model catalog of PolyStrata's MCP server (`terminal/tools/strata_mcp.py`), and setup's own tables for each model's links;
 - `terminal/tools/strata_inspect.py` to check a Hugging Face model;
 - the run configs in `terminal/strata-*.json`;
-- the server’s `/health`, `/status` and `/metrics` endpoints, plus `POST /v1/cache/flush` when you save the cache.
+- the server’s `/health`, `/status` and `/metrics` endpoints, plus `POST /v1/cache/flush` when you save the cache;
+- `POST /v1/messages/count_tokens` to size benchmark prompts and `POST /v1/chat/completions` for per-request usage and timings.
 
 Studio reads engine flags and server settings from the model’s run config. It checks `args` against `args_written` so edits made since setup take precedence over older `user_args`. Studio records engine overrides in `user_args` and keeps server settings in their own fields.
 
@@ -86,6 +96,7 @@ Studio reads engine flags and server settings from the model’s run config. It 
 | File | What it is |
 | --- | --- |
 | `manager.py` | the main window: models, run controls, settings, logs |
+| `benchmark.py` | prompt sizing, speed measurements and benchmark results |
 | `schema.py` | every setting: its flag, explanation, default and recommendation |
 | `installer.py` | the install screen and the Download models page |
 | `look.py` | the theme, and list rows drawn as cards |

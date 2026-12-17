@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QF
                              QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from benchmark import Benchmarks  # noqa: E402
 from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING, SECTIONS, SETUP_FLAGS  # noqa: E402
 from installer import NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, SetupRun, Welcome, interrupt, start_setup, venv_python  # noqa: E402
 from look import AMBER, GREEN, GREY, RED, Cards, style  # noqa: E402
@@ -1138,15 +1139,15 @@ class Manager(QWidget):
         self.update_note.setContentsMargins(8, 0, 0, 0)
         self.update_state = None                            # (changes waiting or None, when checked)
         self.nav = []                                   # the pages, always reachable from the sidebar
-        for i, text in enumerate(("My models", "Download models")):
+        for i, text in enumerate(("My models", "Download models", "Benchmarks")):
             b = QPushButton(text, objectName="nav", checkable=True, autoExclusive=True, checked=i == 0,
                             cursor=Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda _, i=i: self.show_discover() if i else self.pages.setCurrentIndex(0))
+            b.clicked.connect(lambda _, i=i: self.show_discover() if i == 1 else self.pages.setCurrentIndex(i))
             self.nav.append(b)
         side, side_lay = card("sidebar", brand, *self.nav, QLabel("MY MODELS", objectName="caption"), self.models, run,
                               self.chat_btn, self.flush_btn)
         side_lay.insertSpacing(1, 8)
-        side_lay.insertSpacing(4, 8)
+        side_lay.insertSpacing(5, 8)
         self.models.itemClicked.connect(lambda _: self.pages.setCurrentIndex(0))   # a model card opens its page
         side_lay.addSpacing(10)
         side_lay.addWidget(QLabel("POLYSTRATA", objectName="caption"))
@@ -1329,6 +1330,8 @@ class Manager(QWidget):
         self.pages = QStackedWidget()
         self.pages.addWidget(split)
         self.pages.addWidget(disc)
+        self.benchmarks = Benchmarks(self)
+        self.pages.addWidget(card("center", self.benchmarks)[0])
         self.pages.currentChanged.connect(lambda i: self.nav[i].setChecked(True))
         root = QHBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
@@ -1337,7 +1340,7 @@ class Manager(QWidget):
         root.addWidget(self.pages, 1)
 
         QShortcut(QKeySequence.StandardKey.Save, self, activated=lambda: self.save_btn.isEnabled() and self.save())
-        QShortcut(QKeySequence.StandardKey.Find, self, activated=lambda: (self.discover.search if self.pages.currentIndex() else self.search).setFocus())
+        QShortcut(QKeySequence.StandardKey.Find, self, activated=lambda: (self.discover.search if self.pages.currentIndex() == 1 else self.search).setFocus())
         for keys in (QKeySequence.StandardKey.Back, QKeySequence(Qt.Key.Key_Escape)):
             QShortcut(keys, self, activated=lambda: self.pages.setCurrentIndex(0))
         st = QSettings("polystrata", "manager")
@@ -1419,7 +1422,8 @@ class Manager(QWidget):
                 self.other.toPlainText() if other != self.loaded[1] else None)
 
     def busy(self):
-        return self.flushing or self.proc is not None or self.discover.run.running() or self.pictures_run.running()
+        return (self.flushing or self.proc is not None or self.discover.run.running() or self.pictures_run.running()
+                or self.benchmarks.reply is not None)
 
     def select_model(self, row, force=False):
         if not force and row != self.cur and self.dirty() and QMessageBox.question(
@@ -2112,6 +2116,7 @@ class Manager(QWidget):
                 line = f"<b>Loaded:</b> {label}<br>The engine is unloaded; it loads again on the next request."
             else:
                 st = get_json(port, "/status", key) or {}
+                self.srv["answering"] = bool(st.get("busy") or st.get("queued"))
                 if st.get("busy"):
                     chip = ("ANSWERING", "busy")
                     tps = f", {st['tokens_per_s']} tok/s" if st.get("tokens_per_s") else ""
@@ -2179,6 +2184,7 @@ class Manager(QWidget):
         self.save_btn.setEnabled(self.dirty() and not busy)       # setup may be writing the same config
         self.save_btn.setToolTip("Saving waits until the download or update is done" if busy else "")
         self.show_restart()
+        self.benchmarks.refresh()
 
     def show_log(self, path):
         try:
@@ -2235,6 +2241,9 @@ class Manager(QWidget):
     def before_setup(self, question=None, after_download=False):
         """Asks (always when there's a question) and stops the running model: setup may replace its engine files.
         after_download: the caller stops it with stop_server once its download is done, so it runs meanwhile."""
+        if self.benchmarks.reply:
+            QMessageBox.information(self, "Benchmarks", "Wait for the benchmark to finish or cancel it first.")
+            return False
         warn = [f"This stops {self.srv['label']} {'when the download is done' if after_download else 'first'}."] \
             if self.srv.get("source") else []
         if (question or warn) and QMessageBox.question(self, "PolyStrata", " ".join([question or "Continue?", *warn])) \
@@ -2422,6 +2431,7 @@ class Manager(QWidget):
             if b == QMessageBox.StandardButton.Save and not self.save():
                 e.ignore()
                 return
+        self.benchmarks.cancel()
         st = QSettings("polystrata", "manager")
         st.setValue("geometry", self.saveGeometry())
         st.setValue("split", self.split.saveState())

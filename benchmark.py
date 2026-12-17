@@ -11,7 +11,7 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import (
     QApplication,
-    QCheckBox,
+    QButtonGroup,
     QComboBox,
     QGridLayout,
     QHBoxLayout,
@@ -61,49 +61,78 @@ def measurement(data, elapsed):
 
 class Benchmarks(QWidget):
     def __init__(self, host):
-        super().__init__()
+        super().__init__(objectName="benchmark")
         self.host = host
         self.network = QNetworkAccessManager(self)
         self.reply = None
+        self.waiting = None
+        self.picked = None
         self.message = ""
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
         layout.addWidget(QLabel("Benchmarks", objectName="title"))
-        self.model = QLabel(objectName="status", textFormat=Qt.TextFormat.PlainText, wordWrap=True)
-        layout.addWidget(self.model)
         self.setup = QWidget()
         grid = QGridLayout(self.setup)
         grid.setContentsMargins(0, 6, 0, 6)
         grid.setHorizontalSpacing(18)
+        for i in range(4):
+            grid.setColumnStretch(i, 1)
+        self.model = QComboBox(placeholderText="Choose a model", accessibleName="Model")
+        self.model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.model.currentIndexChanged.connect(self.pick_model)
+        self.details = QLabel(objectName="muted")
+        model_head = QHBoxLayout()
+        model_head.addWidget(QLabel("Model"), 1)
+        model_head.addWidget(self.details)
+        grid.addLayout(model_head, 0, 0, 1, 2)
+        grid.addWidget(self.model, 1, 0, 1, 2)
+        grid.addWidget(QLabel("Context"), 0, 2, 1, 2)
+        self.mode = QButtonGroup(self)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(0)
+        for i, name in enumerate(("Short", "Long", "Both")):
+            button = QPushButton(name, objectName="contextMode", checkable=True, checked=i == 0)
+            button.setProperty("edge", ("first", "middle", "last")[i])
+            self.mode.addButton(button, i)
+            buttons.addWidget(button, 1)
+        grid.addLayout(buttons, 1, 2, 1, 2)
+        self.mode.idToggled.connect(lambda _, checked: checked and self.changed())
+        grid.setRowMinimumHeight(2, 4)
+        sizes_row = QHBoxLayout()
+        sizes_row.setSpacing(18)
         self.lengths = []
-        for i, (name, sizes) in enumerate((("Short", (256, 512, 1024, 2048)),
-                                           ("Long", (4096, 8192, 16384, 32768, 65536, 120000)))):
-            check = QCheckBox(f"{name} context", checked=i == 0)
-            size = QComboBox()
+        for name, sizes in (("Short", (256, 512, 1024, 2048)), ("Long", (4096, 8192, 16384, 32768, 65536, 120000))):
+            field = QWidget()
+            col = QVBoxLayout(field)
+            col.setContentsMargins(0, 0, 0, 0)
+            size = QComboBox(accessibleName=f"{name} prompt")
             for n in sizes:
                 size.addItem(f"≈ {n:,} tokens", n)
             size.setCurrentIndex(1)
-            size.setEnabled(check.isChecked())
-            check.toggled.connect(size.setEnabled)
-            check.toggled.connect(self.changed)
             size.currentIndexChanged.connect(self.changed)
-            grid.addWidget(check, 0, i)
-            grid.addWidget(size, 1, i)
-            self.lengths.append((name, check, size))
+            col.addWidget(QLabel(f"{name} prompt"))
+            col.addWidget(size)
+            sizes_row.addWidget(field, 1)
+            self.lengths.append((name, size))
+        grid.addLayout(sizes_row, 3, 0, 2, 2)
         self.output = QSpinBox(minimum=16, maximum=4096, value=128, singleStep=16)
         self.runs = QSpinBox(minimum=1, maximum=10, value=3)
         self.output.valueChanged.connect(self.changed)
         self.runs.valueChanged.connect(self.changed)
         for i, (title, control) in enumerate((("Max output tokens", self.output), ("Runs per context", self.runs)), 2):
-            grid.addWidget(QLabel(title), 0, i)
-            grid.addWidget(control, 1, i)
+            control.setAccessibleName(title)
+            grid.addWidget(QLabel(title), 3, i)
+            grid.addWidget(control, 4, i)
         layout.addWidget(self.setup)
         self.run = QPushButton("Run benchmark", objectName="primary")
         self.run.clicked.connect(self.start)
+        self.download = QPushButton("Download models", objectName="primary")
+        self.download.clicked.connect(host.show_discover)
         self.stop = QPushButton("Cancel", visible=False)
         self.stop.clicked.connect(lambda: self.cancel())
         self.status = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         controls = QHBoxLayout()
+        controls.addWidget(self.download)
         controls.addWidget(self.run)
         controls.addWidget(self.stop)
         controls.addWidget(self.status, 1)
@@ -133,10 +162,35 @@ class Benchmarks(QWidget):
                                 "tokens per second over the full request. Total includes cached tokens.",
                                 objectName="muted", wordWrap=True))
 
+    def active(self):
+        return self.waiting is not None or self.reply is not None
+
+    def set_models(self, models):
+        self.model.blockSignals(True)
+        self.model.clear()
+        labels = [label for _, label in models]
+        for path, label in models:
+            if labels.count(label) > 1:
+                label += f"  ·  {path.stem.removeprefix('strata-')}"
+            self.model.addItem(label, path)
+        if self.picked and self.model.findData(self.picked) < 0:
+            self.picked = None
+        self.model.blockSignals(False)
+        self.model.setEnabled(bool(models))
+        self.download.setVisible(not models)
+        self.changed()
+
+    def pick_model(self):
+        self.picked = self.model.currentData()
+        self.changed()
+
     def selected(self):
-        return [(name, size.currentData()) for name, check, size in self.lengths if check.isChecked()]
+        mode = self.mode.checkedId()
+        return [(name, size.currentData()) for i, (name, size) in enumerate(self.lengths) if mode in (i, 2)]
 
     def changed(self):
+        for i, (_, size) in enumerate(self.lengths):
+            size.parentWidget().setVisible(self.mode.checkedId() in (i, 2))
         self.message = ""
         self.progress.setValue(0)
         self.refresh()
@@ -144,59 +198,116 @@ class Benchmarks(QWidget):
     def refresh(self):
         srv = self.host.srv
         health = srv.get("health") or {}
-        limit = health.get("max_context") or 0
-        label = srv["label"] if health else "No model ready"
-        if limit:
-            label += f"  ·  {limit:,} token window"
-        if self.host.needs_restart():
-            label += "  ·  Restart to include your settings changes."
-        self.model.setText(label)
+        loaded = srv.get("loaded")
         if self.reply:
             if srv.get("running") and srv["running"] != self.identity:
                 self.cancel("The running model changed. Start a new benchmark.")
             else:
                 self.status.setText(f"{self.step}  ·  {time.monotonic() - self.started:.0f} s")
             return
-        selected = self.selected()
-        problem = ""
-        if self.host.busy():
+        if self.waiting is not None:
+            elapsed = time.monotonic() - self.waiting
+            if srv.get("state") == "failed" or not srv.get("source") or elapsed > 600:
+                self.finish("Model did not start. Check the server log in My models.")
+            elif loaded != self.model.currentData():
+                self.finish("The model changed while loading. Benchmark cancelled.")
+            elif not health:
+                self.status.setText(f"Loading model…  {elapsed:.0f} s")
+            elif srv.get("answering"):
+                self.finish("The model is busy. Try again when the reply finishes.")
+            else:
+                self.begin()
+            return
+
+        target = self.picked or loaded or self.host.selected()[0]
+        if self.model.currentData() != target:
+            self.model.blockSignals(True)
+            self.model.setCurrentIndex(self.model.findData(target))
+            self.model.blockSignals(False)
+            self.message = ""
+        path = self.model.currentData()
+        self.run.setVisible(bool(self.model.count()))
+        current = path and path == loaded
+        limit, problem = 0, ""
+        if current and health:
+            limit = health.get("max_context") or 0
+            action = "Run benchmark"
+            state = "Loaded" if health.get("loaded") else "Idle"
+        elif current:
+            action, state = "Benchmark when ready", "Loading"
+        else:
+            action = "Switch and benchmark" if srv.get("source") else "Start and benchmark"
+            state = ""
+            if path:
+                limit, problem = self.host.benchmark_details(path)
+        self.details.setText("  ·  ".join(x for x in (state, f"{limit:,} token window" if limit else "") if x))
+        self.run.setText(action)
+        if not path:
+            problem = "Choose a model to benchmark." if self.model.count() else "Install a model to get started."
+        elif self.host.busy():
             problem = "Wait for Studio to finish its current task."
-        elif not health:
-            problem = "Start a model from the sidebar to benchmark it."
         elif srv.get("answering"):
             problem = "Wait for the current reply to finish."
-        elif not selected:
-            problem = "Choose short context, long context or both."
-        elif limit and max(n for _, n in selected) + self.output.value() > limit:
-            problem = f"Prompt and output need to fit the {limit:,} token window. Choose a smaller size."
+        elif not problem:
+            problem = self.size_problem(limit)
         self.run.setEnabled(not problem)
-        self.status.setText(problem or self.message or
-                            "One warm-up, then a fresh prompt for each run. Keep other chats idle.")
+        runs = len(self.selected()) * self.runs.value()
+        note = f"One warm-up, then {runs} measured run{'s' if runs != 1 else ''}."
+        if current and self.host.needs_restart():
+            note = "Uses the running settings. Restart to include your changes."
+        elif not current and srv.get("source"):
+            note = f"This will stop {srv['label']} and load the selected model."
+        self.status.setText(problem or self.message or note)
+
+    def size_problem(self, limit):
+        if limit and max(n for _, n in self.selected()) + self.output.value() > limit:
+            return f"Prompt and output need to fit the {limit:,} token window. Choose a smaller size."
+        return ""
 
     def start(self):
         self.host.poll()
-        if not self.run.isEnabled():
+        if not self.run.isEnabled() or self.active():
             return
-        self.server = self.host.srv
-        self.identity = (self.server["since"], self.server["port"], self.server["health"]["model"])
-        self.pending = self.selected()
-        self.progress.setRange(0, len(self.pending) * self.runs.value())
+        path = self.model.currentData()
+        if path != self.host.srv.get("loaded") and not self.host.start(path=path):
+            return
+        self.waiting = time.monotonic()
+        self.progress.setRange(0, len(self.selected()) * self.runs.value())
         self.progress.setValue(0)
         self.setup.setEnabled(False)
         self.run.hide()
         self.stop.show()
+        self.host.update_buttons()
+
+    def begin(self):
+        self.waiting = None
+        self.server = self.host.srv
+        health = self.server["health"]
+        _, config = self.host.by_name(self.model.currentData().name)
+        if not config or (config.get("model_name") and config["model_name"] != health.get("model")):
+            self.finish("The server is running a different model. Check My models.")
+            return
+        limit = health.get("max_context")
+        if problem := self.size_problem(limit):
+            self.finish(problem)
+            return
+        self.details.setText(f"{limit:,} token window" if limit else "")
+        self.identity = (self.server["since"], self.server["port"], health["model"])
+        self.pending = self.selected()
         self.group = None
         self.step = "Warming up…"
         self.chat("Describe how a river forms.", 8, self.next_context)
-        self.host.update_buttons()
 
     def cancel(self, message="Cancelled. Completed runs are still listed."):
-        if self.reply:
+        if self.waiting is not None:
+            self.finish("Benchmark cancelled. The model will continue loading.")
+        elif self.reply:
             reply = self.reply
             self.finish(message)
             reply.abort()
 
     def finish(self, message):
+        self.waiting = None
         self.reply = None
         self.message = message
         self.setup.setEnabled(True)
@@ -278,7 +389,7 @@ class Benchmarks(QWidget):
     def record(self, data, elapsed):
         sample = measurement(data, elapsed)
         if self.group is None:
-            title = f"{self.server['label']}  ·  {time.strftime('%H:%M:%S')}  ·  up to {self.output.value()} output tokens"
+            title = f"{self.model.currentText()}  ·  {time.strftime('%H:%M:%S')}  ·  up to {self.output.value()} output tokens"
             self.group = QTreeWidgetItem([title])
             self.results.insertTopLevelItem(0, self.group)
             self.group.setFirstColumnSpanned(True)

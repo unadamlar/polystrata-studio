@@ -18,6 +18,10 @@ def style():
         (cache / f"switch-{name}.svg").write_text(
             f'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="18"><rect width="32" height="18" rx="9" '
             f'fill="{fill}"/><circle cx="{x}" cy="9" r="6.5" fill="{knob}"/></svg>')
+    for direction, points in (("down", "1 1.5 6 6.5 11 1.5"), ("up", "1 6.5 6 1.5 11 6.5")):
+        (cache / f"chevron-{direction}.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8" viewBox="0 0 12 8">'
+            f'<path d="M{points}" stroke="#b8b8c4" stroke-width="1.6" fill="none"/></svg>')
     return """
 QWidget { background: transparent; color: #e7e7ea; font-size: 9.5pt; }
 QWidget#root { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0f0f13, stop:1 #121019); }
@@ -50,6 +54,16 @@ QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QListWidget {
 QLineEdit:hover, QComboBox:hover, QSpinBox:hover { border-color: #3a3a44; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus { border-color: ACCENT; }
 QComboBox::drop-down { border: none; width: 18px; }
+QWidget#benchmark QComboBox::drop-down { width: 28px; }
+QWidget#benchmark QComboBox::down-arrow { image: url(CHEVRON_DOWN); width: 12px; height: 8px; }
+QWidget#benchmark QSpinBox::up-button, QWidget#benchmark QSpinBox::down-button { width: 26px; border: none; }
+QWidget#benchmark QSpinBox::up-arrow { image: url(CHEVRON_UP); width: 10px; height: 6px; }
+QWidget#benchmark QSpinBox::down-arrow { image: url(CHEVRON_DOWN); width: 10px; height: 6px; }
+QWidget#benchmark QComboBox, QWidget#benchmark QSpinBox { min-height: 23px; padding-left: 10px; }
+QPushButton#contextMode { border-radius: 0; border: 1px solid #34343c; color: #b8b8c4; }
+QPushButton#contextMode[edge="first"] { border-top-left-radius: 8px; border-bottom-left-radius: 8px; }
+QPushButton#contextMode[edge="last"] { border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
+QPushButton#contextMode:checked { background: #393265; border-color: ACCENT; color: white; font-weight: 600; }
 QComboBox QAbstractItemView { background: #1d1d22; border: 1px solid #2a2a32; selection-background-color: #3a3270; }
 QPlainTextEdit { font-size: 8.5pt; background: #121216; }
 QListWidget { padding: 4px; background: #131317; outline: none; }
@@ -120,6 +134,8 @@ QSplitter#logsplit::handle { background: transparent; }
 QSplitter#logsplit::handle:hover { background: rgba(124, 108, 246, 60); border-radius: 3px; }
 QToolTip { background: #24242b; color: #e7e7ea; border: 1px solid #383842; padding: 6px; border-radius: 6px; }
 """.replace("ACCENT", ACCENT).replace("MONO", QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()) \
+        .replace("CHEVRON_DOWN", (cache / "chevron-down.svg").as_posix()) \
+        .replace("CHEVRON_UP", (cache / "chevron-up.svg").as_posix()) \
         .replace("SWITCH_OFF", (cache / "switch-off.svg").as_posix()).replace("SWITCH_ON", (cache / "switch-on.svg").as_posix())
 
 

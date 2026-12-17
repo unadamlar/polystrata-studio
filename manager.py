@@ -1395,6 +1395,7 @@ class Manager(QWidget):
                 self.rows[k].set(v)
             if other is not None:
                 self.other.setPlainText(other)
+        self.benchmarks.set_models([(p, label_of(p, c)) for p, c in self.cfgs])
         self.empty.setVisible(not self.cfgs)
         self.scroll.setVisible(bool(self.cfgs))
         self.decorate()
@@ -1423,7 +1424,7 @@ class Manager(QWidget):
 
     def busy(self):
         return (self.flushing or self.proc is not None or self.discover.run.running() or self.pictures_run.running()
-                or self.benchmarks.reply is not None)
+                or self.benchmarks.active())
 
     def select_model(self, row, force=False):
         if not force and row != self.cur and self.dirty() and QMessageBox.question(
@@ -1932,11 +1933,19 @@ class Manager(QWidget):
         self.update_buttons()
 
     # ---- server
-    def start(self):
-        p, c = self.selected()
+    def benchmark_details(self, path):
+        _, c = self.by_name(path.name)
+        if not c or problems(c):
+            return 0, "Model files are missing. Check My models."
+        args = by_flag(effective_args(c))
+        limit = (args.get("--max-context") or args.get("--ctx-size") or [""])[-1]
+        return int(limit) if limit.isdigit() else 0, ""
+
+    def start(self, *, path=None):
+        p, c = self.by_name(path.name) if path else self.selected()
         if not c or problems(c):
             return
-        if self.dirty():
+        if p == self.selected()[0] and self.dirty():
             b = QMessageBox.question(self, "PolyStrata", "Save your changes before starting?",
                                      QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
                                      | QMessageBox.StandardButton.Cancel)
@@ -1967,6 +1976,7 @@ class Manager(QWidget):
                                 "-p", f"WorkingDirectory={TERM}", *server], capture_output=True, text=True)
             if r.returncode:
                 QMessageBox.warning(self, "PolyStrata", f"Could not start:\n{r.stderr}")
+                return
         else:       # Windows: CREATE_NO_WINDOW gives it a hidden console of its own, which Stop sends Ctrl+C to
             with open(server_out(), "wb") as out:
                 proc = subprocess.Popen(server, cwd=TERM, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
@@ -1977,6 +1987,7 @@ class Manager(QWidget):
         self.started_at = time.monotonic()
         self.server_log.clear()
         self.poll()
+        return True
 
     def stop(self, *_):
         if self.srv.get("source") == "outside":
@@ -2241,7 +2252,7 @@ class Manager(QWidget):
     def before_setup(self, question=None, after_download=False):
         """Asks (always when there's a question) and stops the running model: setup may replace its engine files.
         after_download: the caller stops it with stop_server once its download is done, so it runs meanwhile."""
-        if self.benchmarks.reply:
+        if self.benchmarks.active():
             QMessageBox.information(self, "Benchmarks", "Wait for the benchmark to finish or cancel it first.")
             return False
         warn = [f"This stops {self.srv['label']} {'when the download is done' if after_download else 'first'}."] \

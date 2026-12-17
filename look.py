@@ -67,6 +67,8 @@ QPushButton#contextMode:checked { background: #393265; border-color: ACCENT; col
 QComboBox QAbstractItemView { background: #1d1d22; border: 1px solid #2a2a32; selection-background-color: #3a3270; }
 QPlainTextEdit { font-size: 8.5pt; background: #121216; }
 QListWidget { padding: 4px; background: #131317; outline: none; }
+QTextBrowser { background: #131317; border: 1px solid #24242b; border-radius: 10px;
+    selection-background-color: #5b4ee6; }
 QPushButton { background: #24242b; border: 1px solid #31313a; border-radius: 8px; padding: 6px 14px; color: #e7e7ea; }
 QPushButton:hover { background: #2c2c34; border-color: #3c3c46; }
 QPushButton:pressed { background: #202026; }

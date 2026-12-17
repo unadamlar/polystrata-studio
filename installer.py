@@ -2,6 +2,7 @@
 
 Both run PolyStrata's own tools: git clone, setup.sh (--check, and --output jsonl for installs) and the model list of
 its MCP server (terminal/tools/strata_mcp.py, standard library only)."""
+import functools
 import hashlib
 import html
 import json
@@ -19,9 +20,9 @@ from pathlib import Path
 
 import psutil
 from PyQt6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QDesktopServices
+from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QTextCharFormat, QTextCursor, QTextDocument
 from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
+                             QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QSizePolicy, QTabWidget, QTextBrowser,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from look import ACCENT, AMBER, GREEN, RED, Cards
@@ -159,12 +160,22 @@ docs = {p.stem for p in Path("../docs/models").glob("*.md") if "." not in p.stem
 out = {}
 for table in ("FAMILIES", "OWN_PATH_FAMILIES", "HY4_FAMILIES", "QWEN4_FAMILIES"):
     for f, d in getattr(S, table, {}).items():
-        repo = re.search(r"huggingface\.co/([^/]+/[^/{]+)", d.get("hf", ""))
-        lic = re.search(r"https?://[^\s,;)]+", d.get("license", ""))
+        sizes = {}
+        models = d.get("models") or {m: v for m, v in getattr(S, "MODELS", {}).items()
+                                     if f in v.get("families", ("qwen", "swift"))}
+        for m, v in models.items():
+            url = v.get("hf") or d.get("hf", "")
+            if d.get("hy4"):
+                url = getattr(S.hy4_family, "TOKENIZER_HF_BASE", url)
+            repo = re.search(r"/([^/]+/[^/]+)/resolve/", url)
+            lic = re.search(r"https?://[^\s,;)]+", v.get("license") or d.get("license", ""))
+            name = v.get("file") or d.get("file", "")
+            sizes[m] = {"repo": v.get("repo") or (repo and repo[1]), "license": lic and lic[0],
+                        "filename": Path(name.format(q=v.get("quant", m), i=1)).name if name else ""}
         doc = next((x for x in (f, f.split("-")[0], f.rstrip("0123456789")) if x in docs), None)
         if not doc and "Qwen3.8" in d["title"] + d.get("by", ""):
             doc = "qwen38"
-        out[f] = {"repo": repo and repo.group(1), "license": lic and lic.group(0), "doc": doc}
+        out[f] = {"sizes": sizes, "doc": doc, "shard2": d.get("shard2_file")}
         if table == "QWEN4_FAMILIES":
             out[f]["extra"] = {"title": d["title"], "about": d.get("about", ""), "by": d.get("by"), "vision": d.get("vision"),
                                "file": d.get("file", ""), "models": {m: {k: v.get(k) for k in ("about", "download_gb", "ram_gb")}
@@ -197,7 +208,10 @@ def catalog(root, installed_files):
                        "installed": d["file"].format(q=m, i=1) in installed_files} for m, v in d["models"].items()]})
     for f in cat["families"]:
         t = tables.get(f["family"], {})
-        f["repo"], f["license"] = t.get("repo"), t.get("license")
+        for size in f["sizes"]:
+            size.update(t.get("sizes", {}).get(size["model"], {}))
+        f["repo"] = next((s["repo"] for s in f["sizes"] if s.get("repo")), None)
+        f["shard2"] = t.get("shard2")
         f["guide"] = f"{GUIDES}/{t['doc']}.md" if t.get("doc") else None
     return cat
 
@@ -217,7 +231,7 @@ def sizes_in(name):
     return set(re.findall(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)[Bb](?![A-Za-z0-9])", name))
 
 
-def community_models(families, per_family=6):
+def community_models(families):
     """Uncensored GGUF uploads on Hugging Face (uncensored, abliterated, heretic), most downloaded first, grouped by the
     PolyStrata family they're made from: the name has the family's name and no other parameter count."""
     keys = []
@@ -236,22 +250,108 @@ def community_models(families, per_family=6):
             match = next((fam for k, fam, sizes in keys if k in norm(name) and sizes_in(name) <= sizes), None)
             if match:
                 found.setdefault(match, []).append({"id": m["id"], "family": match, "downloads": m.get("downloads") or 0})
-    return {f: sorted(ms, key=lambda m: -m["downloads"])[:per_family] for f, ms in found.items()}
+    return {f: sorted(ms, key=lambda m: -m["downloads"]) for f, ms in found.items()}
 
 
-def repo_variants(repo):
-    """A Hugging Face repo's GGUF variants: {name: [(path, bytes, sha256)]}, shards together, without vision and draft
-    files. Draft (MTP) sidecars are listed under None: setup takes one from the model's folder."""
-    variants = {}
-    for f in hf_json(f"/api/models/{repo}/tree/main?recursive=true"):
-        path, low = f.get("path", ""), f.get("path", "").lower()
-        if f.get("type") != "file" or not low.endswith(".gguf") or "mmproj" in low:
+@functools.lru_cache(maxsize=32)
+def repo_info(repo):
+    return hf_json(f"/api/models/{repo}?blobs=true")
+
+
+@functools.lru_cache(maxsize=16)
+def repo_readme(repo):
+    req = urllib.request.Request(f"{HF}/{repo}/raw/main/README.md", headers={"User-Agent": "polystrata-studio"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        md = r.read(2 << 20).decode("utf-8-sig", "replace")
+    md = re.sub(r"\A---\s*\n.*?\n---[ \t]*\r?\n", "", md, count=1, flags=re.S)
+    # Model cards often start with large image banners and badges.
+    md = re.sub(r"<img\b[^>]*>|!\[([^\]]*)\]\([^)]+\)", r"\1", md, flags=re.I)
+    md = re.sub(r"<a\b[^>]*>\s*</a>", "", md, flags=re.I)
+    md = re.sub(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', r"[\2](\1)", md, flags=re.I)
+    md = re.sub(r"(?m)^[ \t]*<li\b[^>]*>", "- ", md, flags=re.I)
+    md = re.sub(r"(?m)^[ \t]*(?=<(?:/?(?:a|em|p|div|ul)\b))", "", md)
+    return re.sub(r"</?(?:div|p|ul|li|em|b|strong|span|center)\b[^>]*>", "", md, flags=re.I).strip()
+
+
+class Readme(QTextBrowser):
+    def __init__(self):
+        super().__init__(openLinks=False)
+        self.anchorClicked.connect(self.follow)
+        self.document().setDocumentMargin(16)
+
+    def loadResource(self, kind, url):
+        return None  # never load embedded resources from an upload
+
+    def show_card(self, repo, md):
+        doc = self.document()
+        doc.setBaseUrl(QUrl(f"{HF}/{repo}/blob/main/"))
+        flags = QTextDocument.MarkdownFeature
+        doc.setMarkdown(md, flags.MarkdownDialectGitHub | flags.MarkdownNoHTML)
+        # Qt hardcodes dark blue Markdown links even with a dark palette.
+        link = QTextCharFormat()
+        link.setForeground(QColor("#b3aaff"))
+        cursor = QTextCursor(doc)
+        block = doc.begin()
+        while block.isValid():
+            it = block.begin()
+            while not it.atEnd():
+                fragment = it.fragment()
+                it += 1
+                if fragment.charFormat().isAnchor():
+                    cursor.setPosition(fragment.position())
+                    cursor.setPosition(fragment.position() + fragment.length(), QTextCursor.MoveMode.KeepAnchor)
+                    cursor.mergeCharFormat(link)
+            block = block.next()
+        self.verticalScrollBar().setValue(0)
+
+    def follow(self, url):
+        if url.toString().startswith("#"):
+            self.scrollToAnchor(url.fragment())
+        else:
+            url = self.document().baseUrl().resolved(url)
+            if url.scheme() in ("https", "http"):
+                QDesktopServices.openUrl(url)
+
+
+def repo_stats(info):
+    gguf = info.get("gguf") or {}
+    fields = [gguf.get("architecture")]
+    if gguf.get("context_length"):
+        fields.append(f"{gguf['context_length']:,} context")
+    fields.extend([f"{count(info.get('downloads') or 0)} downloads", f"{count(info.get('likes') or 0)} likes",
+                   (info.get("cardData") or {}).get("license"), (info.get("lastModified") or "")[:10]])
+    return " · ".join(str(x) for x in fields if x)
+
+
+def repo_variants(info, shared=None):
+    """Group complete GGUFs, keeping draft and vision files out of the model list."""
+    variants, drafts, table = {}, [], None
+    for f in info.get("siblings", []):
+        path = f["rfilename"]
+        low = path.lower()
+        if not low.endswith(".gguf") or any(t in low for t in ("mmproj", "imatrix", "-ple-", "\\", ":")):
             continue
-        base = Path(low).name
-        draft = base.startswith(("mtp-", "dspark-")) or "dflash" in base
-        key = None if draft else re.sub(r"-\d{5}-of-\d{5}$", "", path[:-5])
-        variants.setdefault(key, []).append((path, f.get("size") or 0, (f.get("lfs") or {}).get("oid")))
-    return variants
+        file = (path, f.get("size") or 0, (f.get("lfs") or {}).get("sha256"))
+        if Path(path).name == shared:
+            table = file
+        elif Path(low).name.startswith(("mtp-", "dspark-")):
+            drafts.append(file)
+        elif not low.startswith("ngram/") and "dflash" not in low:
+            key = re.sub(r"-\d{5}-of-\d{5}$", "", path[:-5])
+            if Path(key).name not in ("", ".", ".."):
+                variants.setdefault(key, []).append(file)
+    for v, files in variants.items():
+        files.sort()
+        first = files[0][0]
+        if table and len(files) == 1 and first.endswith("-00001-of-00002.gguf"):
+            files.append(table)
+        elif match := re.search(r"-\d{5}-of-(\d{5})\.gguf$", first, re.I):
+            if len(files) != int(match[1]) or any(not p.lower().endswith(f"-{i:05d}-of-{match[1]}.gguf")
+                                                  for i, (p, _, _) in enumerate(files, 1)):
+                continue
+        if draft := pick_draft(drafts, v):
+            files.append(draft)
+        yield v, files
 
 
 def repo_title(name):
@@ -263,8 +363,9 @@ def count(n):
 
 
 def quant_name(variant):
-    m = GGUF_QUANT.search(Path(variant).name)
-    return m.group(0) if m else Path(variant).name
+    name = Path(variant).name
+    m = GGUF_QUANT.search(name) or re.search(r"(?:APEX-|Gyro-).*", name, re.I)
+    return name[m.start():] if m else name
 
 
 def pick_draft(drafts, variant):
@@ -274,12 +375,19 @@ def pick_draft(drafts, variant):
         next((d for d in drafts if "q8_0" in d[0].lower()), None) or min(drafts, key=lambda d: d[1], default=None)
 
 
+def local_name(path, files):
+    # GSQ publishes one shared table. Setup looks for it under the name of the second shard.
+    if path.startswith("ngram/") and files[0][0].endswith("-00001-of-00002.gguf"):
+        return Path(files[0][0]).name.replace("-00001-of-", "-00002-of-")
+    return Path(path).name
+
+
 def download(repo, files, folder, emit, stopped, rev="main"):
     """Downloads files into folder as .part files (a rerun continues them), checks each one's sha256, then renames it."""
     folder.mkdir(parents=True, exist_ok=True)
     total, done, label, last = sum(f[1] for f in files), 0, repo.split("/")[-1], 0
     for path, size, sha in files:
-        dest = folder / Path(path).name
+        dest = folder / local_name(path, files)
         if dest.exists() and dest.stat().st_size == size:
             done += size
             continue
@@ -694,15 +802,26 @@ class Discover(QWidget):
         self.families.setMouseTracking(True)
         self.families.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.families.currentItemChanged.connect(self.entry_changed)
-        self.title = QLabel(objectName="title")
-        self.about = QLabel(wordWrap=True, objectName="muted")
+        self.title = QLabel(objectName="title", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.about = QLabel(wordWrap=True, objectName="muted", textFormat=Qt.TextFormat.PlainText)
+        self.stats = QLabel(wordWrap=True, objectName="muted", textFormat=Qt.TextFormat.PlainText)
         self.links = QHBoxLayout()
         self.links.setSpacing(6)
-        self.warning = QLabel(wordWrap=True, objectName="muted")
+        self.warning = QLabel(wordWrap=True, objectName="muted", textFormat=Qt.TextFormat.PlainText)
+        self.details = QTabWidget()
+        self.readme = Readme()
+        self.repo = None
         self.sizes = QTreeWidget(rootIsDecorated=False, uniformRowHeights=True)
-        self.sizes.setHeaderLabels(["Size", "Download", "RAM it wants", "On this machine", ""])
+        self.sizes.setHeaderLabels(["Quantization", "Download", "RAM", "On this machine", "Source", "Status"])
+        self.sizes.header().setMinimumSectionSize(55)
+        self.details.addTab(self.sizes, "Download options")
+        self.details.addTab(self.readme, "README")
+        self.details.currentChanged.connect(self.load_readme)
         self.sizes.currentItemChanged.connect(self.size_changed)
         self.size_about = QLabel(wordWrap=True)
+        self.size_about.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.selection = QLabel(objectName="status", textFormat=Qt.TextFormat.PlainText)
+        self.selection.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.context = QComboBox()
         self.vision = QComboBox()
         self.vision.addItems(["Setup decides", "Yes", "No"])
@@ -728,7 +847,7 @@ class Discover(QWidget):
         where.addWidget(self.where, 1)
         where.addWidget(move)
         go = QHBoxLayout()
-        go.addStretch()
+        go.addWidget(self.selection, 1)
         go.addWidget(self.check)
         go.addWidget(self.download)
         self.run = SetupRun(host.setup_log)
@@ -737,8 +856,9 @@ class Discover(QWidget):
         right = QWidget()
         r = QVBoxLayout(right)
         r.setContentsMargins(8, 0, 0, 0)
-        for x in (self.title, self.about, self.links, self.warning, self.sizes, self.size_about, self.opts, where, go, self.run):
+        for x in (self.title, self.about, self.stats, self.links, self.details, self.warning, self.size_about, self.opts, where, go, self.run):
             (r.addLayout if isinstance(x, QHBoxLayout) else r.addWidget)(x)
+        r.setStretchFactor(self.details, 1)
         split = QSplitter(childrenCollapsible=False)
         left = QWidget()
         lv = QVBoxLayout(left)
@@ -775,9 +895,9 @@ class Discover(QWidget):
         self.pc.setText(f"This machine: {gpus} · {pc.get('ram_gb', ram_gb()):.0f} GB RAM")
         rec = self.cat.get("recommendation") or {}
         self.rec.setText(f"<b>Recommended for this machine:</b> {rec.get('title', '?')} · {rec.get('download_gb', '?')} GB download"
-                         if rec else "<b>No recommendation for this machine.</b>")
+                         if rec.get("family") else "<b>No recommendation for this machine.</b>")
         self.rec_why.setText(" ".join(t.strip().rstrip(".") + "." for t in [rec.get("why", ""), *rec.get("notes", [])] if t.strip()))
-        self.rec_btn.setVisible(bool(rec))
+        self.rec_btn.setVisible(bool(rec.get("family")))
         rank = lambda f: (f["family"] != rec.get("family"), f["experimental"], not any(s["on_this_pc"] == "fits" for s in f["sizes"]))
         self.fams = {f["family"]: f for f in sorted(self.cat["families"], key=rank)}
         self.context.clear()
@@ -800,7 +920,7 @@ class Discover(QWidget):
                                              ("Installed", GREEN, any(s["installed"] for s in f["sizes"])),
                                              ("Experimental", AMBER, f["experimental"])) if on]
             n = len(f["sizes"])
-            sub = " · ".join(x for x in ((f.get("repo") or "").split("/")[0], f"{n} size{'s' * (n != 1)}",
+            sub = " · ".join(x for x in ((f.get("repo") or "").split("/")[0], f"{n} setup option{'s' * (n != 1)}",
                                          "reads pictures" if f.get("images") else "") if x)
             self.entry(f["title"], sub, chips, ("family", f))
         self.header("UNCENSORED · COMMUNITY UPLOADS")
@@ -877,6 +997,8 @@ class Discover(QWidget):
         for i in range(self.families.count()):
             d = self.families.item(i).data(Qt.ItemDataRole.UserRole)
             if d and d[0] == "family" and d[1]["family"] == family:
+                self.search.clear()
+                self.details.setCurrentIndex(0)
                 self.families.setCurrentRow(i)
                 for j in range(self.sizes.topLevelItemCount()):
                     if self.sizes.topLevelItem(j).data(0, Qt.ItemDataRole.UserRole)["model"] == model:
@@ -901,92 +1023,145 @@ class Discover(QWidget):
         d = item and item.data(Qt.ItemDataRole.UserRole)
         if not d:
             return
+        kind, entry = d
+        self.sizes.blockSignals(True)
         self.sizes.clear()
-        self.size_about.setText("")
-        if d[0] == "community":
-            return self.show_community(d[1])
-        f = d[1]
+        self.sizes.blockSignals(False)
+        self.family = f = self.fams[entry["family"]]
+        self.upload = kind == "community"
+        self.repo = None
+        self.readme.clear()
+        if self.upload:
+            owner, name = entry["id"].split("/")
+            self.title.setText(repo_title(name))
+            self.about.setText(f"Uploaded by {owner} · Uncensored version of {f['title']}")
+            repos = [entry["id"]]
+        else:
+            self.title.setText(f["title"])
+            self.about.setText(" · ".join(x for x in (f.get("by"), f.get("about"),
+                                                       "experimental" if f["experimental"] else "") if x))
+            repos = list(dict.fromkeys(s["repo"] for s in f["sizes"] if s.get("repo")))
+        self.info = dict.fromkeys(repos)
         rec = self.cat.get("recommendation") or {}
-        self.title.setText(f["title"])
-        self.about.setText(" · ".join(x for x in (f.get("by"), f.get("about"),
-                                                    "experimental" if f["experimental"] else "") if x))
-        self.set_links([("PolyStrata's guide", f.get("guide")),
-                        ("Files on Hugging Face", f.get("repo") and f"{HF}/{f['repo']}"), ("Licence", f.get("license"))])
-        self.warning.hide()
-        self.opts.show()
-        self.check.hide()
         best = None
-        for s in f["sizes"]:
-            fit = s.get("on_this_pc") or "?"
-            ram = s.get("ram_needed_gb")
-            item = QTreeWidgetItem([s["model"], f"{s['download_gb']:.1f} GB", f"{ram} GB" if ram else "",
-                                    fit, "installed" if s["installed"] else
-                                    ("recommended" if (f["family"], s["model"]) == (rec.get("family"), rec.get("model")) else "")])
-            item.setForeground(3, QBrush(QColor(FIT_COLOUR.get(fit, AMBER))))
-            item.setData(0, Qt.ItemDataRole.UserRole, {"family": f["family"], **s})
-            self.sizes.addTopLevelItem(item)
-            if best is None and fit == "fits":
-                best = item
-        for c in range(4):
+        if not self.upload:
+            for s in f["sizes"]:
+                recommended = (f["family"], s["model"]) == (rec.get("family"), rec.get("model"))
+                row = self.add_option({"family": f["family"], **s}, "Installed" if s["installed"] else
+                                      "Recommended" if recommended else "")
+                if recommended or (best is None and s.get("on_this_pc") == "fits"):
+                    best = row
+        if self.sizes.topLevelItemCount():
+            self.sizes.setCurrentItem(best or self.sizes.topLevelItem(0))
+        else:
+            self.size_changed(None)
+        self.update_options()
+        for repo in repos:
+            self.background.run(lambda r=repo: repo_info(r),
+                                lambda result, r=repo, info=self.info: self.show_variants(r, info, result))
+
+    def add_option(self, s, status):
+        fit, ram = s.get("on_this_pc") or "?", s.get("ram_needed_gb")
+        custom = "variant" in s
+        row = QTreeWidgetItem([s["model"], f"{s['download_gb']:.1f} GB", ("~" if custom else "") + f"{ram} GB" if ram else "",
+                               fit, s["repo"].split("/")[0] if custom else "PolyStrata", status])
+        row.setForeground(3, QBrush(QColor(FIT_COLOUR.get(fit, AMBER))))
+        row.setToolTip(0, s.get("variant") or s.get("filename") or s["model"])
+        row.setToolTip(4, s.get("repo") or "PolyStrata setup")
+        row.setData(0, Qt.ItemDataRole.UserRole, s)
+        self.sizes.addTopLevelItem(row)
+        return row
+
+    def update_options(self):
+        n = self.sizes.topLevelItemCount()
+        self.details.setTabText(0, f"Download options ({n})")
+        for c in range(5):
             self.sizes.resizeColumnToContents(c)
-        self.vision.setEnabled(bool(f.get("images")))
-        self.sizes.setCurrentItem(best or self.sizes.topLevelItem(0))
+            self.sizes.setColumnWidth(c, min(190, self.sizes.columnWidth(c)))
+        errors = [f"{repo} · {result}" for repo, result in self.info.items() if isinstance(result, Exception)]
+        message = "Reading files from Hugging Face…" if None in self.info.values() else (
+            "Couldn't load files from " + ", ".join(errors) if errors else
+            "No complete GGUF models found in this repository." if not n else "")
+        self.warning.setText(message)
+        self.warning.setVisible(bool(message))
 
-    def show_community(self, m):
-        f = self.fams[m["family"]]
-        owner, name = m["id"].split("/")
-        self.title.setText(repo_title(name))
-        self.about.setText(f"Uploaded by {owner} · an uncensored version of {f['title']} · {count(m['downloads'])} downloads")
-        self.set_links([("Model page on Hugging Face", f"{HF}/{m['id']}"), (f"{f['title']} in PolyStrata's guide", f.get("guide"))])
-        self.warning.setText("A community upload: PolyStrata's authors haven't tested it. Check with PolyStrata reads its "
-                             "files' headers to see whether PolyStrata runs it; the download is checked against the "
-                             "checksums Hugging Face lists.")
-        self.warning.show()
-        self.opts.hide()
-        self.check.show()
-        self.size_about.setText("Reading the file list from Hugging Face…")
-        self.update_where()
-        self.background.run(lambda: repo_variants(m["id"]), lambda r: self.show_variants(m, r))
-
-    def show_variants(self, m, variants):
-        current = self.families.currentItem()
-        if not current or current.data(Qt.ItemDataRole.UserRole) != ("community", m):
-            return                                      # the user moved on
-        if isinstance(variants, Exception):
-            return self.size_about.setText(f"Couldn't read the file list: {variants}")
-        drafts = variants.pop(None, [])
-        if not variants:
-            return self.size_about.setText("This repo has no GGUF model files PolyStrata could use.")
-        self.size_about.setText("")
-        official = sorted(self.fams[m["family"]]["sizes"], key=lambda s: s["download_gb"])
+    def show_variants(self, repo, info, result):
+        if info is not self.info:
+            return
+        info[repo] = result
+        if isinstance(result, Exception):
+            self.update_options()
+            return
+        if self.repo == repo:
+            self.stats.setText(repo_stats(result))
+            self.stats.show()
+        official = self.family["sizes"]
+        known = {s.get("filename") for s in official if s.get("repo") == repo} if not self.upload else set()
         fits = max((s["ram_needed_gb"] or 0 for s in official if s.get("on_this_pc") == "fits"), default=0)
-        base = self.target or data_dir(self.host.root())
-        for v, files in sorted(variants.items(), key=lambda kv: sum(f[1] for f in kv[1])):
-            draft = pick_draft(drafts, v)
-            files = files + ([draft] if draft else [])
+        best = None
+        variants = repo_variants(result, self.family.get("shard2")) if self.upload or any(known) else ()
+        variants = sorted(variants, key=lambda kv: sum(f[1] for f in kv[1]))
+        names = [Path(v).name for v, _ in variants]
+        for v, files in variants:
+            if Path(files[0][0]).name in known:
+                continue
             gb = sum(f[1] for f in files) / 1e9
             near = min(official, key=lambda s: abs(s["download_gb"] - gb), default=None)
             ram = round(gb + (near["ram_needed_gb"] or near["download_gb"]) - near["download_gb"]) if near else None
             fit = "fits" if ram and ram <= fits else "may run slower"
-            folder = base / "community" / m["id"].replace("/", "--") / Path(v).name
-            installed = all((folder / Path(p).name).exists() for p, _, _ in files)
-            item = QTreeWidgetItem([quant_name(v), f"{gb:.1f} GB", f"~{ram} GB" if ram else "", fit,
-                                    "downloaded" if installed else ""])
-            item.setForeground(3, QBrush(QColor(FIT_COLOUR.get(fit, AMBER))))
-            item.setToolTip(0, v)
-            item.setData(0, Qt.ItemDataRole.UserRole, {
-                "community": m, "model": quant_name(v), "variant": v, "files": files, "download_gb": gb,
-                "installed": installed, "about": f"{', '.join(Path(p).name for p, _, _ in files)}"})
-            self.sizes.addTopLevelItem(item)
-        for c in range(4):
-            self.sizes.resizeColumnToContents(c)
-        self.sizes.setCurrentItem(next((self.sizes.topLevelItem(i) for i in reversed(range(self.sizes.topLevelItemCount()))
-                                        if self.sizes.topLevelItem(i).text(3) == "fits"), self.sizes.topLevelItem(0)))
+            name = Path(v).name
+            subfolder = name if names.count(name) == 1 else v.replace("/", "--")
+            row = self.add_option({
+                "repo": repo, "revision": result.get("sha", "main"), "model": quant_name(v), "variant": v,
+                "files": files, "download_gb": gb, "ram_needed_gb": ram, "on_this_pc": fit, "folder": subfolder,
+                "about": ", ".join(Path(p).name for p, _, _ in files)}, "Custom")
+            self.check_files(row)
+            if fit == "fits":
+                best = row
+        self.update_options()
+        if not self.selected() and self.sizes.topLevelItemCount():
+            self.sizes.setCurrentItem(best or self.sizes.topLevelItem(0))
 
     def size_changed(self, item, _prev=None):
-        s = item.data(0, Qt.ItemDataRole.UserRole) if item else None
-        self.size_about.setText(s.get("about", "") if s else "")
+        s = item.data(0, Qt.ItemDataRole.UserRole) if item else {}
+        custom = "variant" in s
+        self.opts.setVisible(bool(s) and not custom)
+        self.vision.setEnabled(bool(s.get("images", self.family.get("images"))))
+        self.check.setVisible(custom)
+        self.check.setEnabled(custom)
+        self.selection.setText(f"{s['model']}  ·  {s['download_gb']:.1f} GB" if s else "")
+        self.size_about.setText(("Custom GGUF · Compatibility unverified · " if custom else "")
+                                + html.escape(s.get("about") or ""))
+        self.size_about.setVisible(bool(s))
+        self.size_about.setToolTip(s.get("about") or "")
+        repo = s.get("repo") if s else next(iter(self.info), None)
+        self.set_links([(repo, f"{HF}/{repo}" if repo else None),
+                        ("PolyStrata’s guide", self.family.get("guide")), ("Licence", s.get("license"))])
+        if repo != self.repo or not repo:
+            self.repo = repo
+            info = self.info.get(repo)
+            self.stats.setVisible(isinstance(info, dict))
+            self.stats.setText(repo_stats(info) if isinstance(info, dict) else "")
+            self.readme.clear()
+            self.load_readme()
         self.update_where()
+
+    def load_readme(self):
+        if self.details.currentWidget() != self.readme or self.readme.toPlainText():
+            return
+        repo = self.repo
+        if not repo:
+            return self.readme.setPlainText("No Hugging Face repository is listed for this model.")
+        self.readme.setPlainText("Loading README…")
+
+        def done(md):
+            if self.repo != repo:
+                return
+            if isinstance(md, Exception) or not md:
+                self.readme.setPlainText(f"README unavailable for {repo}. {md}")
+                return
+            self.readme.show_card(repo, md)
+        self.background.run(lambda: repo_readme(repo), done)
 
     def selected(self):
         item = self.sizes.currentItem()
@@ -994,19 +1169,19 @@ class Discover(QWidget):
 
     def check_variant(self):
         s = self.selected()
-        if not s or not s.get("community"):
+        if not s or not s.get("variant"):
             return
         root = Path(self.host.root())
         py = venv_python(root)
         cmd = [str(py if py.exists() else sys.executable), str(root / "terminal" / "tools" / "strata_inspect.py"),
-               f"hf:{s['community']['id']}", f"[{s['variant'][0]}]{s['variant'][1:]}"]   # a glob: only this variant, not its mtp- file
+               f"hf:{s['repo']}", f"[{s['variant'][0]}]{s['variant'][1:]}"]   # a glob: only this variant, not its mtp- file
         self.check.setEnabled(False)
         self.size_about.setText("Reading the files' headers…")
 
         def done(r):
-            self.check.setEnabled(True)
             if self.selected() != s:
                 return
+            self.check.setEnabled(True)
             if isinstance(r, Exception):
                 return self.size_about.setText(f"The check didn't run: {r}")
             out = r.stdout.strip().splitlines()
@@ -1022,7 +1197,7 @@ class Discover(QWidget):
     def update_where(self):
         d = self.target or data_dir(self.host.root())
         s = self.selected()
-        need = (s["download_gb"] + 8) if s else 0           # setup's own margin for what it unpacks beside the download
+        need = (s.get("remaining_gb", s["download_gb"]) + 8) if s else 0
         free = free_gb(d)
         short = s and free < need
         shown = str(d).replace(str(Path.home()), "~", 1)
@@ -1030,17 +1205,38 @@ class Discover(QWidget):
                            + (f" · <span style='color:{RED}'>about {need:.0f} GB needed</span>" if short else ""))
         busy = self.run.running()
         self.download.setEnabled(bool(s) and not short and not busy)
-        self.download.setText("Installed: install again" if s and s["installed"] else "Download and install")
+        self.download.setText(("Install downloaded files" if "variant" in s else "Install again")
+                              if s and s["installed"] else "Download and install")
+
+    def variant_folder(self, s):
+        base = self.target or data_dir(self.host.root())
+        return base / "community" / s["repo"].replace("/", "--") / s["folder"]
+
+    def check_files(self, row):
+        s = row.data(0, Qt.ItemDataRole.UserRole)
+        if "variant" in s:
+            folder = self.variant_folder(s)
+            remaining = 0
+            for path, size, _ in s["files"]:
+                dest = folder / local_name(path, s["files"])
+                if not dest.is_file() or dest.stat().st_size != size:
+                    remaining += size
+            s["remaining_gb"] = remaining / 1e9
+            s["installed"] = not remaining
+            row.setData(0, Qt.ItemDataRole.UserRole, s)
+            row.setText(5, "Downloaded" if s["installed"] else "Custom")
 
     def choose_dir(self):
         d = QFileDialog.getExistingDirectory(self, "Folder for model files (setup remembers it)", str(Path.home()))
         if d:
             self.target = Path(d)
+            for i in range(self.sizes.topLevelItemCount()):
+                self.check_files(self.sizes.topLevelItem(i))
             self.update_where()
 
     def install(self):
         s = self.selected()
-        if s and s.get("community"):
+        if s and s.get("variant"):
             return self.install_community(s)
         if not s or not self.host.before_setup(f"Download and install {s['family']} {s['model']} "
                                                f"({s['download_gb']:.0f} GB)?"):
@@ -1060,13 +1256,13 @@ class Discover(QWidget):
     def install_community(self, s):
         """Downloads the variant into <model folder>/community/<owner>--<repo>/<variant>, then hands the folder to
         setup (--custom-gguf), which matches it to a PolyStrata model by its header."""
-        repo = s["community"]["id"]
+        repo = s["repo"]
         if not self.host.before_setup(f"Download {repo} {s['model']} ({s['download_gb']:.0f} GB) from Hugging Face "
-                                      f"and install it? PolyStrata's authors haven't tested this upload.", after_download=True):
+                                      f"and install it? This GGUF is outside PolyStrata’s setup list and may not run.", after_download=True):
             return
-        folder = (self.target or data_dir(self.host.root())) / "community" / repo.replace("/", "--") / Path(s["variant"]).name
+        folder = self.variant_folder(s)
         args = ["--yes", "--no-start", "--custom-gguf", str(folder)] + (["--data-dir", str(self.target)] if self.target else [])
-        self.run.fetch(repo, s["files"], folder, self.host.root(), args, before=self.host.stop_server)
+        self.run.fetch(repo, s["files"], folder, self.host.root(), args, rev=s["revision"], before=self.host.stop_server)
         self.update_where()
 
     def ended(self, code, config):

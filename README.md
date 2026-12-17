@@ -25,7 +25,9 @@ An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/Pol
 
   The model you pick is installed by PolyStrata's own setup, with a live progress bar. Stopping a download is safe: starting it again continues where it stopped. "Use model files I already have" adds a `.gguf` you already have, with no download.
 
-  Each model links to PolyStrata's guide for it, its files on Hugging Face and its licence.
+  **Download options** also lists the other complete GGUF variants in the linked Hugging Face repositories. Split files appear as one download. Custom variants have estimated RAM needs and may not run with PolyStrata. Use **Check with PolyStrata** before downloading one.
+
+  **README** shows the selected repository's model card inside Studio. Switch back to **Download options** to pick another size. The repository link opens the original page, including its images.
 - **Uncensored models.** The same page lists uncensored versions of PolyStrata's models from Hugging Face (searches for uncensored, abliterated and heretic GGUFs), most downloaded first, each with a link to its Hugging Face page. These are community uploads that PolyStrata's authors haven't tested:
   - "Check with PolyStrata" reads the files' headers (a few MB) with PolyStrata's own `strata_inspect.py` and says whether PolyStrata runs it;
   - the download is checked against the checksums Hugging Face lists, and continues where it stopped if interrupted;

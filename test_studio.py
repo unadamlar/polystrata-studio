@@ -1,0 +1,376 @@
+"""Offscreen tests in a sandbox install: they never start, stop or edit the real model (unit polystrata-test).
+Run: python3 -m unittest test_studio"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+SANDBOX = Path(tempfile.mkdtemp(prefix="studio-test-"))
+ROOT = SANDBOX / "PolyStrata"
+(ROOT / "terminal" / "serve").mkdir(parents=True)
+(ROOT / "terminal" / "serve" / "server.py").touch()
+(ROOT / "terminal" / "strata-poly").touch()            # files the model needs, or Start refuses it
+(SANDBOX / "m.gguf").touch()
+(ROOT / "terminal" / "strata-test.json").write_text(json.dumps({
+    "exe": str(ROOT / "terminal" / "strata-poly"), "args": ["--model", str(SANDBOX / "m.gguf")],
+    "args_written": ["--model", str(SANDBOX / "m.gguf")], "model_name": "test", "port": 19999}))
+os.environ.update(POLYSTRATA_UNIT="polystrata-test", POLYSTRATA_DIR=str(ROOT), XDG_CONFIG_HOME=str(SANDBOX / "xdg"),
+                  XDG_CACHE_HOME=str(SANDBOX / "cache"), QT_QPA_PLATFORM="offscreen")
+sys.path.insert(0, str(HERE))
+
+from PyQt6.QtCore import Qt  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QListWidgetItem, QMessageBox  # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+import installer as I  # noqa: E402
+import manager as M  # noqa: E402
+
+assert M.UNIT == "polystrata-test" and M.ROOT == ROOT
+Yes, No, Save = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No, QMessageBox.StandardButton.Save
+real_run = subprocess.run
+
+
+class StudioTest(unittest.TestCase):
+    def setUp(self):
+        self.starts, self.answers = [], []
+
+        def run(cmd, *a, **k):
+            if cmd[0] == "systemd-run":
+                self.starts.append(cmd)
+            if cmd[0] == "systemd-run" or cmd[:3] == ["systemctl", "--user", "reset-failed"]:
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return real_run(cmd, *a, **k)
+        for p in (mock.patch.object(M.subprocess, "run", run),
+                  mock.patch.object(QMessageBox, "question", lambda *a, **k: self.answers.pop(0) if self.answers else Yes),
+                  mock.patch.object(QMessageBox, "warning", lambda *a, **k: None),
+                  mock.patch.object(M, "count_updates", lambda d: 0)):        # no git fetch from GitHub
+            p.start()
+            self.addCleanup(p.stop)
+        self.w = M.Manager()
+        self.w.timer.stop()
+        self.w.update_timer.stop()
+        self.row = self.w.rows["--prompt-batch"]
+
+    def tearDown(self):
+        self.w.deleteLater()
+
+    def running(self):
+        self.w.poll = lambda: None                      # keep the server state set here
+        self.w.srv = {"source": "app", "loaded": self.w.selected()[0], "label": "test"}
+
+    def test_edit_during_setup_run_survives_and_saves_after(self):
+        self.assertTrue(self.w.before_setup())
+        self.w.proc = object()                          # a setup run
+        self.row.set("2048")
+        self.w.update_buttons()
+        self.assertTrue(self.w.dirty())
+        self.assertFalse(self.w.save_btn.isEnabled())
+        self.w.proc = None
+        self.w.refresh_models()                         # what the end of the run does
+        self.assertEqual(self.row.get(), "2048")
+        self.assertTrue(self.w.save_btn.isEnabled())
+
+    def test_refresh_keeps_edits_on_top_of_changes_on_disk(self):
+        self.row.set("2048")
+        p, c = self.w.selected()
+        p.write_text(json.dumps({**c, "args": c["args"] + ["--threads", "3"]}))
+        self.w.refresh_models()
+        self.assertEqual((self.row.get(), self.w.rows["--threads"].get()), ("2048", "3"))
+        self.w.save()
+        self.assertIn("--threads", json.loads(p.read_text())["args"])
+
+    def test_restart_with_unsaved_changes_starts_once(self):
+        self.running()
+        self.row.set("4096")
+        self.answers[:] = [Save, Yes]
+        self.w.start()
+        self.assertEqual(len(self.starts), 1)
+        self.assertIn("4096", json.loads(self.w.selected()[0].read_text())["args"])
+
+    def test_preset_round_trip_into_settings(self):
+        self.row.set("2048")
+        self.w.rows["sampling:temperature"].set("0.6")
+        self.w.rows["--kv-whole"].set(True)
+        f = M.PRESETS / "mine.json"
+        with mock.patch.object(M.QFileDialog, "getSaveFileName", lambda *a, **k: (str(f.with_suffix("")), "")):
+            self.w.save_preset()
+        self.assertEqual(json.loads(f.read_text())["settings"],
+                         {"--prompt-batch": "2048", "sampling:temperature": "0.6", "--kv-whole": True, "cfg:port": "19999"})
+        self.w.select_model(0, force=True)
+        self.w.rows["--threads"].set("3")                # not in the preset: back to default on load
+        data = json.loads(f.read_text())
+        data["settings"].update({"--loop-passes": 2, "--nonsense": "1", "cfg:fit_max_tokens": False})
+        f.write_text(json.dumps(data))
+        told = []
+        with mock.patch.object(M.QFileDialog, "getOpenFileName", lambda *a, **k: (str(f), "")), \
+                mock.patch.object(QMessageBox, "information", lambda *a, **k: told.append(a[2])):
+            self.w.load_preset()
+        self.assertEqual([self.w.rows[k].get() for k in ("--prompt-batch", "--threads", "--loop-passes", "cfg:fit_max_tokens")],
+                         ["2048", None, None, "off"])
+        self.assertIn("--nonsense", told[0])
+        self.assertIn("Loop passes", told[0])
+        self.assertTrue(self.w.save())
+        c = json.loads(self.w.selected()[0].read_text())
+        self.assertEqual((c["sampling"]["temperature"], c["fit_max_tokens"]), (0.6, False))
+        self.assertIn("--kv-whole", c["args"])
+
+    def load(self, settings, **extra):
+        f = M.PRESETS / "hand.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"settings": settings, **extra}))
+        told = []
+        with mock.patch.object(M.QFileDialog, "getOpenFileName", lambda *a, **k: (str(f), "")), \
+                mock.patch.object(QMessageBox, "information", lambda *a, **k: told.append(a[2])):
+            self.w.load_preset()
+        return told[0] if told else ""
+
+    def other_model(self, c):
+        p = ROOT / "terminal" / "strata-zz.json"
+        p.write_text(json.dumps(c))
+        self.addCleanup(p.unlink)
+        self.w.refresh_models()
+        self.w.choose_config(p)
+        self.assertEqual(self.w.selected()[0], p)
+        return p
+
+    def test_preset_bad_values_are_named_not_loaded(self):
+        told = self.load({"--prompt-batch": "lots", "--threads": "many", "--kv-whole": "on", "cfg:host": "1.2.3.4",
+                          "sampling:top_k": 1.5, "--lock-experts": False})
+        rows = self.w.rows
+        self.assertEqual([rows[k].get() for k in ("--prompt-batch", "--threads", "--kv-whole", "cfg:host",
+                                                  "sampling:top_k", "--lock-experts")], [None] * 6)
+        for label in ("Prompt batch size", "CPU threads", "Reserve full context at load", "Listen on", "Top K"):
+            self.assertIn(label, told)
+        self.assertNotIn("Lock model in RAM", told)          # false = off = the default
+
+    def test_preset_never_holds_or_changes_the_api_key(self):
+        self.w.rows["cfg:api_key"].set("secret")
+        f = M.PRESETS / "k.json"
+        with mock.patch.object(M.QFileDialog, "getSaveFileName", lambda *a, **k: (str(f), "")):
+            self.w.save_preset()
+        self.assertNotIn("secret", f.read_text())
+        self.assertIn("API key", self.load({"cfg:api_key": "other"}))
+        self.assertEqual(self.w.rows["cfg:api_key"].get(), "secret")
+
+    def test_preset_adds_no_engine_flags_to_another_engine(self):
+        self.other_model({"exe": "/usr/bin/llama-server", "args": ["-m", "x.gguf"], "port": 19998})
+        told = self.load({"--kv-whole": True, "sampling:temperature": "0.5"}, other_flags="--foo")
+        self.assertIn("Reserve full context at load", told)
+        self.w.save()
+        c = json.loads(self.w.selected()[0].read_text())
+        self.assertEqual((c["args"], c["sampling"]), (["-m", "x.gguf"], {"temperature": 0.5}))
+
+    def test_one_models_list_value_is_not_offered_for_the_next(self):
+        p, c = self.w.selected()
+        self.other_model({**c, "host": "10.0.0.5"})
+        self.assertEqual(self.w.rows["cfg:host"].get(), "10.0.0.5")
+        self.assertEqual(self.w.models.count(), 1)
+        self.w.choose_config(p)
+        self.assertLess(self.w.rows["cfg:host"].w.findText("10.0.0.5"), 0)
+
+    def test_same_weights_different_contexts(self):
+        first, c = self.w.selected()
+        original = first.read_bytes()
+        second = self.other_model({**c, "args": c["args"] + ["--max-context", "128000"]})
+        self.assertEqual((self.w.models.count(), self.w.profile.count()), (1, 2))
+        self.assertEqual(self.w.profile.currentText(), "128,000 tokens")
+        self.row.set("2048")
+        self.answers[:] = [No]
+        self.w.choose_config(first)
+        self.assertEqual(self.w.profile.currentData(), second)
+        self.assertTrue(self.w.save())
+        self.assertEqual(original, first.read_bytes())
+        self.assertEqual(M.by_flag(json.loads(second.read_text())["args"])["--prompt-batch"][-1], "2048")
+
+    def test_running_model_shows_restart_until_restarted(self):
+        self.running()
+        self.w.srv["since"] = time.time() + 5           # started after the config was last written
+        self.w.update_buttons()
+        self.assertTrue(self.w.restart_box.isHidden())
+        self.row.set("3333")
+        self.assertFalse(self.w.restart_box.isHidden())
+        self.assertEqual(self.w.restart_btn.text(), "Save and restart")
+        self.w.srv["since"] = time.time() - 5
+        self.assertTrue(self.w.save())                  # no question: the banner says it
+        self.assertEqual(self.w.restart_btn.text(), "Restart now")
+        self.assertFalse(self.w.restart_box.isHidden())
+        self.w.restart_btn.click()
+        self.assertEqual(len(self.starts), 1)
+
+    def test_save_and_restart_saves_then_starts(self):
+        self.running()
+        self.w.srv["since"] = time.time() + 5
+        self.row.set("3333")
+        self.w.restart_btn.click()
+        self.assertEqual(len(self.starts), 1)
+        self.assertIn("3333", json.loads(self.w.selected()[0].read_text())["args"])
+        self.assertFalse(self.w.dirty())
+
+    def test_no_restart_banner_for_a_model_that_is_not_running(self):
+        self.running()
+        self.w.srv.update(loaded=None, since=time.time() - 5)
+        self.row.set("3333")
+        self.assertTrue(self.w.restart_box.isHidden())
+
+    def test_declined_save_does_not_start(self):
+        self.w.rows["cfg:host"].set("::")
+        self.answers[:] = [Save, No]                    # save, then no to "anyone on your network"
+        self.w.start()
+        self.assertEqual(self.starts, [])
+        self.assertNotIn("host", json.loads(self.w.selected()[0].read_text()))
+
+    def test_community_download_stops_model_only_before_setup(self):
+        order = []
+        run = I.SetupRun(self.w.setup_log)
+        with mock.patch.object(I, "download", lambda *a: order.append("download")), \
+                mock.patch.object(I.SetupRun, "start", lambda *a, **k: order.append("setup")):
+            run.fetch("o/r", [], SANDBOX, ROOT, ["--yes"], before=lambda: order.append("stop"))
+            end = time.monotonic() + 5
+            while len(order) < 3 and time.monotonic() < end:
+                app.processEvents()
+        self.assertEqual(order, ["download", "stop", "setup"])
+
+    def test_stop_keeps_window_drawn_but_not_clickable(self):
+        seen = []
+        real_popen = subprocess.Popen
+        with mock.patch.object(M, "service", lambda: ("active", None, [])), \
+                mock.patch.object(M.subprocess, "Popen", lambda cmd, **k: real_popen(["sleep", "0.3"])), \
+                mock.patch.object(QApplication, "processEvents", lambda *a: seen.append(self.w.isEnabled())):
+            self.w.stop_service()
+        self.assertTrue(seen and not any(seen))
+        self.assertTrue(self.w.isEnabled())
+
+    def test_vision_tables_retry_after_failure(self):
+        term = SANDBOX / "vt"
+        term.mkdir()
+        (term / "setup.py").write_text("raise SystemExit(1)\n")
+        self.assertIsNone(M.vision_tables(str(term)))
+        (term / "setup.py").write_text("FAMILIES = {}\nVISION = {}\nPOLY_VISION_GPU_GB = 8\nVISION_THREADS_CAP = 4\n")
+        os.utime(term / "setup.py", (1, 1))
+        self.assertEqual(M.vision_tables(str(term))["gpu_gb"], 8)
+
+
+    def test_downloads_run_side_by_side_and_the_rest_stays_usable(self):
+        d = self.w.discover
+        started = []
+        d.start_run(("setup", "f", "A"), "Family · A", lambda run: (setattr(run, "fetching", True), started.append("A")))
+        d.start_run(("variant", "o/r", "v"), "Repo · v", lambda run: (setattr(run, "fetching", True), started.append("v")))
+        d.start_run(("setup", "f", "A"), "Family · A", lambda run: started.append("again"))   # already downloading
+        self.assertEqual(started, ["A", "v"])
+        self.assertEqual(len(d.runs), 2)
+        self.assertTrue(d.running() and self.w.downloading())
+        self.assertFalse(self.w.busy())
+        self.assertFalse(d.downloads_box.isHidden())
+        self.row.set("2048")                                # an edit can be saved meanwhile
+        self.running()
+        self.w.update_buttons()
+        self.assertTrue(self.w.save_btn.isEnabled())
+        self.assertTrue(self.w.start_btn.isEnabled())
+        self.assertTrue(self.w.stop_btn.isEnabled())
+        self.assertFalse(self.w.update_btn.isEnabled())     # updates and engine switches wait
+        self.assertFalse(self.w.engine_btn.isEnabled())
+        self.assertFalse(self.w.pictures.isEnabled())
+        self.assertFalse(self.w.benchmarks.run.isEnabled())
+        self.assertIn("downloads", self.w.benchmarks.status.text())
+
+    def test_finished_and_stopped_downloads_leave_the_list_failed_ones_stay(self):
+        d = self.w.discover
+        added = []
+        d.added.connect(added.append)
+        for k in ("A", "B", "C"):
+            d.start_run(("setup", "f", k), f"Family · {k}", lambda run: setattr(run, "fetching", True))
+        a, b, c = (d.runs[("setup", "f", k)] for k in ("A", "B", "C"))
+        a.fetching = False
+        d.job_finished(a, 0, "cfg.json")
+        self.assertEqual(added, ["cfg.json"])
+        self.assertEqual(set(d.runs), {("setup", "f", "B"), ("setup", "f", "C")})
+        c.fetching, c.stopping = False, True                # stopped by the user
+        d.job_finished(c, 1, None)
+        self.assertNotIn(("setup", "f", "C"), d.runs)
+        b.fetching = False
+        d.job_finished(b, 1, None)                          # failed: stays until dismissed
+        self.assertIn(("setup", "f", "B"), d.runs)
+        self.assertEqual(b.stop_btn.text(), "Dismiss")
+        self.assertFalse(d.running())
+        self.assertFalse(self.w.busy() or self.w.downloading())
+        b.stop_btn.click()
+        self.assertEqual(d.runs, {})
+        self.assertTrue(d.downloads_box.isHidden())
+
+    def test_download_button_follows_the_selected_size_not_the_whole_page(self):
+        d = self.w.discover
+        fam = {"family": "swift", "title": "Swift 1.5", "about": "Fast", "by": "ukisai", "experimental": False,
+               "sizes": [], "images": False}
+        d.cat, d.fams = {"recommendation": {}, "contexts": []}, {"swift": fam}
+        d.background.run = lambda fn, then: None
+        item = QListWidgetItem("Swift 1.5")
+        item.setData(Qt.ItemDataRole.UserRole, ("family", fam))
+        d.families.addItem(item)
+        d.families.blockSignals(True)
+        d.families.setCurrentItem(item)
+        d.families.blockSignals(False)
+        d.entry_changed(item)
+        d.family, d.unsupported, d.info = fam, False, {}
+        rows = [d.add_option({"family": "swift", "model": m, "download_gb": gb, "ram_needed_gb": 48,
+                              "on_this_pc": "fits", "installed": False, "repo": "ukisai/Swift-1.5-GGUF"}, "")
+                for m, gb in (("IQ2_XS", 68.0), ("Q4_K_M", 90.1))]
+        d.sizes.setCurrentItem(rows[0])
+        self.assertTrue(d.download.isEnabled() and d.download.text() == "Download and install")
+        d.start_run(d.key_of(d.selected()), "Swift 1.5 · IQ2_XS", lambda run: setattr(run, "fetching", True))
+        self.assertFalse(d.download.isEnabled())
+        self.assertEqual(d.download.text(), "Downloading…")
+        d.sizes.setCurrentItem(rows[1])                     # another size starts alongside it
+        self.assertTrue(d.download.isEnabled())
+        self.assertEqual(d.download.text(), "Download and install")
+        d.sizes.setCurrentItem(rows[0])
+        self.assertEqual(d.download.text(), "Downloading…")
+
+    def test_closing_stops_every_running_download(self):
+        d = self.w.discover
+        for k in ("A", "B"):
+            d.start_run(("setup", "f", k), f"Family · {k}", lambda run: setattr(run, "fetching", True))
+        runs = list(d.runs.values())
+        stopped = []
+        for run in runs:
+            run.stop = lambda wait=False, r=run: (stopped.append(r), setattr(r, "fetching", False))
+        e = mock.Mock()
+        self.answers[:] = [No]
+        self.w.closeEvent(e)
+        e.ignore.assert_called_once()
+        self.assertEqual(stopped, [])
+        e = mock.Mock()
+        self.w.closeEvent(e)
+        self.assertEqual(stopped, runs)
+        e.accept.assert_called_once()
+
+
+class DownloadTest(unittest.TestCase):
+    def test_only_complete_models_are_listed(self):
+        names = ["q-00002-of-00002.gguf", "q-00001-of-00002.gguf", "mmproj.gguf", "model-imatrix.gguf",
+                 "bad-00001-of-00003.gguf", "mtp-Q8_0.gguf", "alt/other.gguf"]
+        info = {"siblings": [{"rfilename": n, "size": 20, "lfs": {"sha256": "abc"}} for n in names]}
+        variants = dict(I.repo_variants(info))
+        self.assertEqual(set(variants), {"q", "alt/other"})
+        self.assertEqual([f[0] for f in variants["q"]], [names[1], names[0], names[5]])
+        self.assertEqual(variants["alt/other"][0], ("alt/other.gguf", 20, "abc"))
+
+    def test_complete_part_file_is_checked_not_fetched_again(self):
+        import hashlib
+        folder = Path(tempfile.mkdtemp(dir=SANDBOX))
+        data = b"x" * 1000
+        (folder / "a.gguf.part").write_bytes(data)
+        with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("fetched again")):
+            I.download("o/r", [("a.gguf", len(data), hashlib.sha256(data).hexdigest())], folder, lambda e: None,
+                       lambda: False)
+        self.assertEqual((folder / "a.gguf").read_bytes(), data)
+
+
+if __name__ == "__main__":
+    unittest.main()

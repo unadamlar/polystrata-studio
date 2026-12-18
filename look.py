@@ -3,9 +3,25 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-from PyQt6.QtCore import QRectF, QSize, Qt
-from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QPixmap
-from PyQt6.QtWidgets import QStyle, QStyledItemDelegate
+from PyQt6.QtCore import QModelIndex, QRectF, QSettings, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import (
+    QColor,
+    QDrag,
+    QFont,
+    QFontDatabase,
+    QFontMetrics,
+    QIcon,
+    QPixmap,
+)
+from PyQt6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QStyle,
+    QStyledItemDelegate,
+)
 
 ACCENT = "#ff783e"
 GREEN, AMBER, RED, GREY = "#86d9b2", "#efbd70", "#ff8e83", "#a4a7a9"
@@ -121,6 +137,9 @@ QPushButton#flat:hover, QPushButton#nav:hover { background: #252728; color: whit
 QPushButton#flat:disabled { color: #747779; }
 QPushButton#nav { font-weight: 600; }
 QPushButton#nav:checked { background: #303234; color: #ffab80; }
+QPushButton#family { text-align: left; padding: 0 5px; background: transparent; border: none;
+    color: #a4a7a9; font-size: 8.5pt; font-weight: 700; }
+QPushButton#family:hover, QPushButton#family:focus { background: #27292a; color: white; }
 QPushButton#small { padding: 4px 9px; font-size: 9pt; }
 QPushButton#userec { background: transparent; border: none; color: GREEN; padding: 2px 0; font-size: 8.5pt; }
 QPushButton#userec:hover { background: #294239; }
@@ -170,6 +189,7 @@ QScrollBar::handle:hover { background: #727679; }
 QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page { height: 0; width: 0; background: none; }
 QSplitter::handle:horizontal { background: #383a3c; width: 1px; margin: 0 1px; }
+QSplitter::handle:vertical { background: #383a3c; height: 1px; margin: 5px 0; }
 QSplitter#logsplit::handle { background: #1b1d1e; }
 QSplitter::handle:hover { background: ACCENT; }
 QToolTip { background: #2c2e30; color: #eeece7; border: 1px solid #595c5e; padding: 7px; }
@@ -202,13 +222,17 @@ class ModelList(QStyledItemDelegate):
         return font, QRectF(13, 10, width, bounds.height()), wrap
 
     def sizeHint(self, option, index):
+        if index.data(self.SECTION):
+            return QSize(1, 28)
         if index.data(self.HEADER):
             return QSize(1, 38)
         _, rect, _ = self.title(option, index)
         height = int(rect.bottom()) + 31 + (20 if index.data(self.CHIPS) else 0)
-        return QSize(1, height + (26 if index.data(self.SECTION) else 0))
+        return QSize(1, height)
 
     def paint(self, p, option, index):
+        if index.data(self.SECTION):
+            return
         p.save()
         p.translate(option.rect.topLeft())
         r = QRectF(0, 0, option.rect.width(), option.rect.height())
@@ -221,14 +245,6 @@ class ModelList(QStyledItemDelegate):
             p.drawText(r.adjusted(12, 6, 0, 0), Qt.AlignmentFlag.AlignVCenter, index.data())
             p.restore()
             return
-        if section := index.data(self.SECTION):
-            small.setBold(True)
-            p.setFont(small)
-            p.setPen(QColor(GREY))
-            p.drawText(QRectF(12, 0, r.width() - 12, 26), Qt.AlignmentFlag.AlignVCenter, section)
-            small.setBold(False)
-            p.translate(0, 26)
-            r.setHeight(r.height() - 26)
         selected = option.state & QStyle.StateFlag.State_Selected
         if selected:
             p.fillRect(r, QColor("#372a23"))
@@ -251,3 +267,140 @@ class ModelList(QStyledItemDelegate):
             p.drawText(line, Qt.AlignmentFlag.AlignVCenter, text)
             line.setLeft(line.left() + QFontMetrics(small).horizontalAdvance(text) + 12)
         p.restore()
+
+
+class FamilyButton(QPushButton):
+    dragged = pyqtSignal()
+
+    def mousePressEvent(self, event):
+        self.origin = event.pos()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.isDown() and (event.pos() - self.origin).manhattanLength() >= QApplication.startDragDistance():
+            self.setDown(False)
+            self.dragged.emit()
+
+
+class InstalledModels(QListWidget):
+    def __init__(self):
+        super().__init__()
+        self.setItemDelegate(ModelList(self))
+        self.setMouseTracking(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setDragDropMode(self.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setDropIndicatorShown(False)
+        self.outline = QFrame(self.viewport())
+        self.outline.setStyleSheet(f"border: 1px solid {ACCENT}; background: rgba(255, 120, 62, 18)")
+        self.line = QFrame(self.viewport())
+        self.line.setStyleSheet(f"background: {ACCENT}")
+        self.clear_preview()
+        self.drag_source = None
+        self.grouped = False
+        self.settings = QSettings("polystrata", "manager")
+        self.collapsed = set(self.settings.value("collapsedFamilies", [], type=list))
+
+    def cards(self):
+        for i in range(self.count()):
+            item = self.item(i)
+            if item.paths:
+                yield item
+
+    def add_family(self, family, items):
+        first = self.count()
+        for item in items:
+            self.addItem(item)
+        if not self.grouped:
+            return
+
+        head = QListWidgetItem()
+        head.family, head.paths = family, ()
+        head.setFlags(Qt.ItemFlag.NoItemFlags)
+        head.setData(ModelList.SECTION, True)
+        self.insertItem(first, head)
+        button = FamilyButton((family or "Other models").replace("&", "&&"), objectName="family", checkable=True,
+                              cursor=Qt.CursorShape.PointingHandCursor, toolTip="Click to expand or collapse. Drag to reorder families.")
+        button.dragged.connect(lambda: self.drag_item(head))
+        self.setItemWidget(head, button)
+
+        def expand(opened):
+            button.setIcon(icon("down" if opened else "right"))
+            if opened:
+                self.collapsed.discard(family)
+            else:
+                self.collapsed.add(family)
+            for item in items:
+                item.setHidden(not opened)
+
+        button.setChecked(family not in self.collapsed)
+        button.toggled.connect(expand)
+        button.toggled.connect(lambda: self.settings.setValue("collapsedFamilies", sorted(self.collapsed)))
+        expand(button.isChecked())
+
+    def clear_preview(self):
+        self.line.hide()
+        self.outline.hide()
+        self.pending_move = None
+
+    def startDrag(self, actions):
+        self.drag_item(self.currentItem())
+
+    def drag_item(self, item):
+        # Let moveRows do the entire move without Qt removing the dragged row afterwards.
+        self.drag_source = item
+        drag = QDrag(self)
+        drag.setMimeData(self.mimeData([item]))
+        drag.exec(Qt.DropAction.MoveAction)
+        self.drag_source = None
+        self.clear_preview()
+
+    def drop_target(self, pos):
+        source = self.drag_source
+        target = self.itemAt(pos) or self.item(self.count() - 1)
+        if not self.grouped or (source.paths and source.family == target.family):
+            after = not target.paths or pos.y() > self.visualItemRect(target).center().y()
+            return self.row(source), 1, self.row(target) + after
+
+        # Cross-family moves include the heading and any hidden rows.
+        families = [self.item(i).family for i in range(self.count())]
+        dest = families.index(target.family)
+        if self.row(source) < dest:
+            dest += families.count(target.family)
+        return families.index(source.family), families.count(source.family), dest
+
+    def dragMoveEvent(self, event):
+        super().dragMoveEvent(event)
+        if not event.isAccepted() or not self.drag_source:
+            self.clear_preview()
+            return
+        start, count, dest = self.drop_target(event.position().toPoint())
+        if start <= dest <= start + count:
+            self.clear_preview()
+            return
+        self.pending_move = start, count, dest
+        if count > 1:
+            first = self.visualItemRect(self.item(start))
+            last = self.visualItemRect(self.item(start + count - 1))
+            self.outline.setGeometry(first.united(last))
+            self.outline.raise_()
+        self.outline.setVisible(count > 1)
+        if dest < self.count():
+            y = self.visualItemRect(self.item(dest)).top()
+        else:
+            last = next(self.item(i) for i in reversed(range(self.count())) if not self.item(i).isHidden())
+            y = self.visualItemRect(last).bottom() + 1
+        inset = 25 if self.grouped and count == 1 else 0
+        self.line.setGeometry(inset, max(0, y - 1), self.viewport().width() - inset, 2)
+        self.line.raise_()
+        self.line.show()
+
+    def dragLeaveEvent(self, event):
+        self.clear_preview()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        if self.pending_move:
+            start, count, dest = self.pending_move
+            self.model().moveRows(QModelIndex(), start, count, QModelIndex(), dest)
+            event.acceptProposedAction()

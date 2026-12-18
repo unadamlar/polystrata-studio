@@ -262,6 +262,8 @@ class Benchmarks(QWidget):
             problem = "Choose a model to benchmark." if self.model.count() else "Install a model to get started."
         elif self.host.busy():
             problem = "Wait for Studio to finish its current task."
+        elif self.host.downloading():
+            problem = "Wait for the downloads to finish."
         elif srv.get("answering"):
             problem = "Wait for the current reply to finish."
         elif not problem:

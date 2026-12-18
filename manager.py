@@ -19,7 +19,7 @@ import psutil
 from PyQt6.QtCore import QEvent, QProcess, QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QDoubleValidator, QFontDatabase, QIcon, QIntValidator, QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                             QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                             QLayout, QLineEdit, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout,
                              QWidget, QWIDGETSIZE_MAX)
 
@@ -28,7 +28,7 @@ from benchmark import Benchmarks  # noqa: E402
 from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING, SECTIONS, SETUP_FLAGS  # noqa: E402
 from installer import (NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, SetupRun, Welcome,  # noqa: E402
                        data_dir, interrupt, managed_root, start_setup, venv_python)
-from look import ACCENT, AMBER, GREEN, GREY, RED, ModelList, icon, style  # noqa: E402
+from look import ACCENT, AMBER, GREEN, GREY, RED, InstalledModels, ModelList, icon, style  # noqa: E402
 
 
 def is_install(d):
@@ -1215,13 +1215,8 @@ class Manager(QWidget):
         mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
 
         # Library and server controls
-        self.models = QListWidget()
-        self.models.setItemDelegate(ModelList(self.models))
-        self.models.setMouseTracking(True)
-        self.models.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.models.setDragDropMode(QListWidget.DragDropMode.InternalMove)
-        self.models.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self.models.model().rowsMoved.connect(self.models_moved)
+        self.models = InstalledModels()
+        self.models.model().rowsMoved.connect(self.remember_models)
         self.models.currentRowChanged.connect(self.select_model)
         self.profile = QComboBox(objectName="profile", toolTip="Choose the settings to edit and start for this model")
         self.profile.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -1479,7 +1474,7 @@ class Manager(QWidget):
         split.setSizes([480, 690])
         self.discover = Discover(self)
         self.discover.added.connect(self.model_added)
-        self.discover.run.finished.connect(lambda *_: self.update_buttons())
+        self.discover.runs_changed.connect(self.update_buttons)
         disc, _ = pane("center", self.discover)
         self.pages = QStackedWidget()
         self.pages.addWidget(split)
@@ -1609,14 +1604,13 @@ class Manager(QWidget):
             item.setData(ModelList.SUB, " · ".join(filter(None, (sub, f"{len(paths)} configs" if len(paths) > 1 else ""))))
             families.setdefault(family, []).append(item)
             self.cards.update(dict.fromkeys(paths, item))
-        self.grouped = len(files) > len(families)
+        self.models.grouped = len(files) > len(families)
         for family, items in families.items():
-            for item in items:
-                if family and self.grouped:
+            if family and self.models.grouped:
+                for item in items:
                     short = re.sub("^" + re.escape(family) + "[-_ ]+", "", item.text(), flags=re.I)
                     item.setText(short or item.text())
-                self.models.addItem(item)
-        self.group_headings()
+            self.models.add_family(family, items)
         self.models.blockSignals(False)
         self.cur = self.loaded = None
         self.installed.setText(f"INSTALLED   /   {len(files)}")
@@ -1639,40 +1633,12 @@ class Manager(QWidget):
         self.decorate()
         self.on_change()
 
-    def group_headings(self):
-        for i in range(self.models.count()):
-            item = self.models.item(i)
-            first = not i or self.models.item(i - 1).family != item.family
-            item.setData(ModelList.SECTION, (item.family or "Other models") if first and self.grouped else "")
-
     def remember_models(self):
         order = []
-        for i in range(self.models.count()):
-            item = self.models.item(i)
+        for item in self.models.cards():
             order.append(item.active.name)
             order.extend(p.name for p in item.paths if p != item.active)
         QSettings("polystrata", "manager").setValue("modelOrder", order)
-
-    def models_moved(self, parent, start, end, dest_parent, dest):
-        # Crossing into another family moves the whole group with the dragged row.
-        row = dest - 1 if start < dest else dest
-        items = [self.models.item(i) for i in range(self.models.count())]
-        moved = items[row]
-        target = items[row - 1 if start < dest else row + 1]
-        if moved.family != target.family:
-            families = list(dict.fromkeys(it.family for it in items))
-            families.remove(moved.family)
-            families.insert(families.index(target.family) + (start < dest), moved.family)
-            items.insert(start, items.pop(row))
-            items.sort(key=lambda it: families.index(it.family))
-            self.models.blockSignals(True)
-            for i, it in enumerate(items):
-                if self.models.item(i) is not it:
-                    self.models.insertItem(i, self.models.takeItem(self.models.row(it)))
-            self.models.setCurrentItem(self.cards[self.cur])
-            self.models.blockSignals(False)
-        self.group_headings()
-        self.remember_models()
 
     def selected(self):
         return self.by_name(self.cur.name) if self.cur else (None, None)
@@ -1695,12 +1661,16 @@ class Manager(QWidget):
                 self.other.toPlainText() if other != self.loaded[1] else None)
 
     def busy(self):
-        return (self.flushing or self.proc is not None or self.discover.run.running() or self.pictures_run.running()
-                or self.benchmarks.active())
+        """Work that holds Studio: an update or import, a compile, a benchmark or saving the chat cache."""
+        return self.flushing or self.proc is not None or self.pictures_run.running() or self.benchmarks.active()
+
+    def downloading(self):
+        """A model download or install is running. The rest of Studio stays usable meanwhile."""
+        return self.discover.running()
 
     def select_model(self, row, force=False):
         item = self.models.item(row)
-        if item:
+        if item and item.paths:
             self.choose_config(item.active, force)
 
     def choose_config(self, p, force=False):
@@ -2484,8 +2454,7 @@ class Manager(QWidget):
 
     def decorate(self):
         """Chips on the list's rows: the loaded model's state, and models that can't start."""
-        for i in range(self.models.count()):
-            it = self.models.item(i)
+        for it in self.models.cards():
             p, c = self.by_name(it.active.name)
             chips, tip = [], f"{label_of(p, c)}\n{model_path(c) or p}\nDrag to reorder models and families."
             if self.srv.get("loaded") in it.paths:
@@ -2501,6 +2470,7 @@ class Manager(QWidget):
     def update_buttons(self):
         p, c = self.selected()
         busy = self.busy()
+        installing = busy or self.downloading()            # updates and switches wait for installs too
         src, loaded = self.srv.get("source"), self.srv.get("loaded")
         self.start_btn.setText("Start" if not src else "Restart" if p == loaded else "Switch model")
         if src and p and p != loaded and loaded in self.cards[p].paths:
@@ -2512,12 +2482,12 @@ class Manager(QWidget):
         self.flush_btn.setVisible(bool(self.srv.get("can_flush")))
         self.flush_btn.setEnabled(not busy)
         self.flush_btn.setText("Saving chat cache…" if self.flushing else "Save chat cache to disk")
-        self.engine_btn.setEnabled(not busy and not src and not self.waiting)
+        self.engine_btn.setEnabled(not installing and not src and not self.waiting)
         self.engine_btn.setToolTip(self.engine_info +
                                    ("\nStop the server to switch installations." if src else ""))
         self.discover.reuse.setEnabled(not busy and not self.waiting)
         for b in (self.update_btn, self.check_btn):
-            b.setEnabled(not busy)
+            b.setEnabled(not installing)
         self.remove_btn.setEnabled(bool(c) and not busy)
         m = model_path(c) if c else None
         mp = Path(m) if m else None
@@ -2528,7 +2498,7 @@ class Manager(QWidget):
             f"Open {mp.parent} in file explorer" if can_open else
             f"Model folder not found: {mp.parent}" if mp else ""
         )
-        self.pictures.setEnabled(not busy)
+        self.pictures.setEnabled(not installing)
         self.save_btn.setEnabled(self.dirty() and not busy)       # setup may be writing the same config
         self.save_btn.setToolTip("Saving waits until the download or update is done" if busy else "")
         self.show_restart()
@@ -2648,7 +2618,7 @@ class Manager(QWidget):
         dialog.deleteLater()
 
     def switch_installation(self, root):
-        if not root or root == ROOT or self.busy() or self.waiting:
+        if not root or root == ROOT or self.busy() or self.downloading() or self.waiting:
             return
         if not is_install(root):
             QMessageBox.warning(self, "PolyStrata", f"Installation missing at {root}.")
@@ -2688,8 +2658,7 @@ class Manager(QWidget):
         if not self.before_setup(f"Use {path} in this installation? Setup will create local settings and use "
                                  "the existing model files. It may download or build the engine."):
             return
-        self.discover.run.start(ROOT, ["--custom-gguf", str(path), "--yes", "--no-start"])
-        self.discover.update_where()
+        self.discover.start_setup(("reuse", str(path)), Path(path).name, ["--custom-gguf", str(path), "--yes", "--no-start"])
         self.update_buttons()
 
     def installed_files(self):
@@ -2841,14 +2810,16 @@ class Manager(QWidget):
         return True
 
     def closeEvent(self, e):
-        for run in (self.discover.run, self.pictures_run):
-            if not run.running():
-                continue
-            if QMessageBox.question(self, "PolyStrata", "A download or setup is still running. Stop it and close? "
-                                    "Downloading it again later continues where it stopped.") != QMessageBox.StandardButton.Yes:
+        active = [run for run in (self.pictures_run, *self.discover.runs.values()) if run.running()]
+        if active:
+            n = len(active)
+            what = "A download or setup is" if n == 1 else f"{n} downloads or setups are"
+            if QMessageBox.question(self, "PolyStrata", f"{what} still running. Stop {'it' if n == 1 else 'them'} and close? "
+                                    "Downloading again later continues where it stopped.") != QMessageBox.StandardButton.Yes:
                 e.ignore()
                 return
-            run.stop(wait=True)
+            for run in active:
+                run.stop(wait=True)
         if not self.confirm_edits():
             e.ignore()
             return
@@ -2857,6 +2828,7 @@ class Manager(QWidget):
         st.setValue("geometry", self.saveGeometry())
         st.setValue("split", self.split.saveState())
         st.setValue("vsplit", self.vsplit.saveState() if self.log_toggle.isChecked() else self.open_log_state)
+        st.setValue("discoverSplit", self.discover.details.saveState())
         e.accept()
 
 

@@ -317,7 +317,7 @@ class Readme(QTextBrowser):
         super().__init__(openLinks=False)
         self.setObjectName("readme")
         self.anchorClicked.connect(self.follow)
-        self.document().setDocumentMargin(22)
+        self.document().setDocumentMargin(2)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setMinimumHeight(80)
@@ -329,12 +329,26 @@ class Readme(QTextBrowser):
     def loadResource(self, kind, url):
         return None  # never load embedded resources from an upload
 
+    def note(self, text):
+        """A short muted status line in the README's place."""
+        self.document().setDefaultFont(QFont(self.font()))
+        self.setPlainText(text)
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor("#aeb1b2"))
+        cursor = QTextCursor(self.document())
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.mergeCharFormat(fmt)
+
     def show_card(self, repo, md):
         doc = self.document()
         doc.setBaseUrl(QUrl(f"{HF}/{repo}/blob/main/"))
         flags = QTextDocument.MarkdownFeature
+        doc.setUndoRedoEnabled(False)
         doc.setMarkdown(md, flags.MarkdownDialectGitHub | flags.MarkdownNoHTML)
+        edit = QTextCursor(doc)
+        edit.beginEditBlock()  # one relayout for all the styling edits, not one per edit
         self.style(doc)
+        edit.endEditBlock()
         self.verticalScrollBar().setValue(0)
 
     @staticmethod
@@ -1039,10 +1053,6 @@ class Discover(QWidget):
         self.links.setSpacing(6)
         self.warning = QLabel(wordWrap=True, objectName="muted", textFormat=Qt.TextFormat.PlainText)
         self.readme = Readme()
-        self.readme_card = QFrame(objectName="readmeCard")
-        card_lay = QVBoxLayout(self.readme_card)
-        card_lay.setContentsMargins(0, 0, 0, 0)
-        card_lay.addWidget(self.readme)
         self.repo = None
         self.options_label = QLabel("DOWNLOAD OPTIONS", objectName="caption")
         self.options_label.setContentsMargins(0, 6, 0, 0)
@@ -1094,7 +1104,7 @@ class Discover(QWidget):
         r.setContentsMargins(0, 2, 6, 0)
         r.setSpacing(8)
         for x in (self.title, self.about, self.stats, self.links, self.warning, self.options_label, self.sizes,
-                  self.size_about, self.opts, where, go, self.readme_label, self.readme_card):
+                  self.size_about, self.opts, where, go, self.readme_label, self.readme):
             (r.addLayout if isinstance(x, QHBoxLayout) else r.addWidget)(x)
         self.detail_scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
         self.detail_scroll.setWidget(content)
@@ -1602,14 +1612,14 @@ class Discover(QWidget):
             return
         repo = self.repo
         if not repo:
-            return self.readme.setPlainText("No Hugging Face repository is listed for this model.")
-        self.readme.setPlainText("Loading README…")
+            return self.readme.note("No Hugging Face repository is listed for this model.")
+        self.readme.note("Loading README…")
 
         def done(md):
             if self.repo != repo:
                 return
             if isinstance(md, Exception) or not md:
-                self.readme.setPlainText(f"README unavailable for {repo}. {md}")
+                self.readme.note(f"README unavailable for {repo}. {md}")
                 return
             self.readme.show_card(repo, md)
         self.background.run(lambda: repo_readme(repo), done)

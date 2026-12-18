@@ -124,7 +124,6 @@ QComboBox QAbstractItemView { background: #242627; border: 1px solid #515455; se
 QPlainTextEdit { font-size: 9pt; background: #141617; padding: 10px; }
 QTextBrowser { background: #17191a; border: 1px solid #393c3e; selection-background-color: #88432a; }
 QTextBrowser#readme { background: transparent; border: none; }
-QFrame#readmeCard { background: #1f2122; border: 1px solid #35383a; border-radius: 8px; }
 QListWidget { padding: 0; border: none; outline: none; }
 QPushButton { background: #303234; border: 1px solid #414445; border-radius: 5px; padding: 7px 14px; }
 QPushButton:hover { background: #3e4142; border-color: #55595b; }

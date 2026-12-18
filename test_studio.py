@@ -397,6 +397,23 @@ class StudioTest(unittest.TestCase):
         d.sizes.setCurrentItem(rows[0])
         self.assertEqual(d.download.text(), "Downloading…")
 
+    def test_wheel_over_the_size_table_or_readme_scrolls_the_page(self):
+        d = self.w.discover
+        d.detail_scroll.widget().setMinimumHeight(3000)
+        self.w.show()
+        self.w.pages.setCurrentIndex(1)
+        d.detail_scroll.show()
+        app.processEvents()
+        bar = d.detail_scroll.verticalScrollBar()
+        for area in (d.sizes, d.readme):
+            bar.setValue(0)
+            pos = QPointF(10, 10)
+            app.sendEvent(area.viewport(), QWheelEvent(
+                pos, area.viewport().mapToGlobal(pos), QPoint(0, 0), QPoint(0, -120), Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+            self.assertGreater(bar.value(), 0)
+        self.w.hide()
+
     def test_closing_stops_every_running_download(self):
         d = self.w.discover
         for k in ("A", "B"):
@@ -415,7 +432,6 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(stopped, runs)
         e.accept.assert_called_once()
 
-
     def test_right_click_on_a_model_opens_its_actions(self):
         self.w.show()
         item = self.w.cards[self.w.cur]
@@ -431,6 +447,25 @@ class StudioTest(unittest.TestCase):
         actions["Copy model path"].trigger()
         self.assertEqual(app.clipboard().text(), M.model_path(self.w.selected()[1]))
         self.w.hide()
+
+    def test_family_toggle_does_not_keep_focus_after_a_click(self):
+        from look import InstalledModels, ModelList
+        models = InstalledModels()
+        models.grouped = True
+        items = []
+        for name in ("a", "b"):
+            item = QListWidgetItem(name)
+            item.paths, item.family, item.active = (SANDBOX / name,), "TestFam", SANDBOX / name
+            item.setData(ModelList.SUB, "Q4_K_M")
+            items.append(item)
+        models.add_family("TestFam", items)
+        models.show()
+        models.setFocus()
+        button = next(w for w in models.findChildren(object) if w.metaObject().className() == "FamilyButton")
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton, pos=button.rect().center())
+        self.assertFalse(button.hasFocus())
+        self.assertFalse(button.isChecked())          # the click still collapses the family
+        models.hide()
 
 
 class DownloadTest(unittest.TestCase):

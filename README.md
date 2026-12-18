@@ -33,7 +33,7 @@ The screenshots show Studio running with copies of three local model configurati
 
   **Download options** also lists the other complete GGUF variants in the linked Hugging Face repositories. Split files appear as one download. Custom variants have estimated RAM needs and may not run with PolyStrata. Use **Check with PolyStrata** before downloading one.
 
-  The selected repository's **README** is shown below the options on the same page. The options table sizes itself to its rows, and the divider between the two can be dragged to give either one more room. The repository link opens the original page, including its images.
+  The selected repository's **README** flows below the options on the same scrolling page. The repository link opens the original page, including its images.
 - **Uncensored models.** The same page lists uncensored versions of PolyStrata's models from Hugging Face (searches for uncensored, abliterated and heretic GGUFs), most downloaded first, each with a link to its Hugging Face page. These are community uploads that PolyStrata's authors haven't tested:
   - "Check with PolyStrata" reads the files' headers (a few MB) with PolyStrata's own `strata_inspect.py` and says whether PolyStrata runs it;
   - the download is checked against the checksums Hugging Face lists, and continues where it stopped if interrupted;

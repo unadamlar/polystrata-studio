@@ -19,8 +19,9 @@ import urllib.request
 from pathlib import Path
 
 import psutil
-from PyQt6.QtCore import QObject, QProcess, QProcessEnvironment, QSettings, QStandardPaths, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QTextCharFormat, QTextCursor, QTextDocument
+from PyQt6.QtCore import QEvent, QObject, QProcess, QProcessEnvironment, QSettings, QStandardPaths, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor, \
+    QTextDocument, QTextFormat, QTextFrameFormat, QTextLength, QTextTable
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                              QSizePolicy, QSplitter, QTextBrowser,
@@ -309,8 +310,16 @@ def repo_readme(repo):
 class Readme(QTextBrowser):
     def __init__(self):
         super().__init__(openLinks=False)
+        self.setObjectName("readme")
         self.anchorClicked.connect(self.follow)
-        self.document().setDocumentMargin(16)
+        self.document().setDocumentMargin(22)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumHeight(80)
+        self.document().documentLayout().documentSizeChanged.connect(self.fit_height)
+
+    def fit_height(self, *_):
+        self.setFixedHeight(max(80, int(self.document().size().height()) + 2))
 
     def loadResource(self, kind, url):
         return None  # never load embedded resources from an upload
@@ -320,22 +329,123 @@ class Readme(QTextBrowser):
         doc.setBaseUrl(QUrl(f"{HF}/{repo}/blob/main/"))
         flags = QTextDocument.MarkdownFeature
         doc.setMarkdown(md, flags.MarkdownDialectGitHub | flags.MarkdownNoHTML)
-        # Qt hardcodes dark blue Markdown links even with a dark palette.
+        self.style(doc)
+        self.verticalScrollBar().setValue(0)
+
+    @staticmethod
+    def merge(doc, pos, length, fmt):
+        cursor = QTextCursor(doc)
+        cursor.setPosition(pos)
+        cursor.setPosition(pos + length, QTextCursor.MoveMode.KeepAnchor)
+        cursor.mergeCharFormat(fmt)
+
+    def style(self, doc):
+        """Gives the imported Markdown comfortable rhythm and hierarchy instead of Qt's compressed defaults."""
+        base = QFont(self.font())
+        base.setPointSizeF(10.5)
+        doc.setDefaultFont(base)
+        proportional = QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
+        headings = {1: (16.0, 2, 10), 2: (13.0, 18, 6), 3: (11.5, 14, 4)}
         link = QTextCharFormat()
         link.setForeground(QColor("#b3aaff"))
-        cursor = QTextCursor(doc)
+        code = QTextCharFormat()
+        code.setBackground(QColor("#2b2f31"))
+        code.setForeground(QColor("#e8d9c3"))
+        code.setFontPointSize(9.5)
+        quote = QTextCharFormat()
+        quote.setForeground(QColor("#c9c7c1"))
+        quote.setFontItalic(True)
+        cells = set()
+        for frame in doc.rootFrame().childFrames():
+            if not isinstance(frame, QTextTable):
+                continue
+            tf = frame.format()
+            tf.setBorder(1)
+            tf.setBorderStyle(QTextFrameFormat.BorderStyle.BorderStyle_Solid)
+            tf.setBorderBrush(QBrush(QColor("#35383a")))
+            tf.setCellPadding(7)
+            tf.setCellSpacing(0)
+            if tf.width().type() == QTextLength.Type.VariableLength:
+                tf.setWidth(QTextLength(QTextLength.Type.PercentageLength, 100))
+            frame.setFormat(tf)
+            for row in range(frame.rows()):
+                for col in range(frame.columns()):
+                    cell = frame.cellAt(row, col)
+                    first, last = cell.firstCursorPosition().block(), cell.lastCursorPosition().block()
+                    b = first
+                    while b.isValid():
+                        cells.add(b.position())
+                        if b == last:
+                            break
+                        b = b.next()
+                    if row == 0:
+                        cf = cell.format().toTableCellFormat()
+                        cf.setBackground(QColor("#26292b"))
+                        cell.setFormat(cf)
+        block_cursor = QTextCursor(doc)
         block = doc.begin()
         while block.isValid():
-            it = block.begin()
-            while not it.atEnd():
-                fragment = it.fragment()
-                it += 1
-                if fragment.charFormat().isAnchor():
-                    cursor.setPosition(fragment.position())
-                    cursor.setPosition(fragment.position() + fragment.length(), QTextCursor.MoveMode.KeepAnchor)
-                    cursor.mergeCharFormat(link)
+            fmt = block.blockFormat()
+            level = fmt.headingLevel()
+            listed = block.textList() is not None
+            fenced = bool(fmt.property(QTextFormat.Property.BlockCodeFence)) or fmt.nonBreakableLines()
+            quoted = fmt.property(QTextFormat.Property.BlockQuoteLevel)
+            rule = fmt.property(QTextFormat.Property.BlockTrailingHorizontalRulerWidth)
+            if block.position() in cells:
+                fmt.setTopMargin(0)
+                fmt.setBottomMargin(0)
+                fmt.setLineHeight(130, proportional)
+            elif fenced:
+                fmt.setBackground(QColor("#151718"))
+                fmt.setLeftMargin(10)
+                fmt.setRightMargin(10)
+                fmt.setTopMargin(0)
+                fmt.setBottomMargin(0)
+                fmt.setLineHeight(125, proportional)
+            elif level:
+                size, top, bottom = headings.get(level, (11.0, 14, 4))
+                fmt.setTopMargin(top)
+                fmt.setBottomMargin(bottom)
+                fmt.setLineHeight(120, proportional)
+                heading = QTextCharFormat()
+                heading.setFontPointSize(size)
+                heading.setFontWeight(QFont.Weight.Bold)
+                heading.setForeground(QColor("#faf8f2"))
+                if block.length() > 1:
+                    self.merge(doc, block.position(), block.length() - 1, heading)
+            elif rule:
+                fmt.setBackground(QColor("#383a3c"))
+                fmt.setTopMargin(12)
+                fmt.setBottomMargin(12)
+                fmt.setLineHeight(20, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+            elif quoted:
+                fmt.setLeftMargin(14)
+                fmt.setTopMargin(4)
+                fmt.setBottomMargin(4)
+                fmt.setLineHeight(145, proportional)
+                if block.length() > 1:
+                    self.merge(doc, block.position(), block.length() - 1, quote)
+            elif listed:
+                fmt.setTopMargin(1)
+                fmt.setBottomMargin(4)
+                fmt.setLineHeight(145, proportional)
+            else:
+                fmt.setTopMargin(0)
+                fmt.setBottomMargin(9)
+                fmt.setLineHeight(145, proportional)
+            block_cursor.setPosition(block.position())
+            block_cursor.setBlockFormat(fmt)
+            if not fenced:
+                it = block.begin()
+                while not it.atEnd():
+                    fragment = it.fragment()
+                    it += 1
+                    char = fragment.charFormat()
+                    if char.isAnchor():
+                        self.merge(doc, fragment.position(), fragment.length(), link)
+                    elif char.fontFixedPitch():
+                        self.merge(doc, fragment.position(), fragment.length(), code)
             block = block.next()
-        self.verticalScrollBar().setValue(0)
 
     def follow(self, url):
         if url.toString().startswith("#"):
@@ -826,9 +936,21 @@ class Welcome(QDialog):
 
 
 class SizeTable(QTreeWidget):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def fit_height(self):
+        h = self.header().sizeHint().height() + 2 * self.frameWidth()
+        for i in range(self.topLevelItemCount()):
+            h += max(self.sizeHintForRow(i), 24)
+        self.setFixedHeight(h)
+
     def fit_columns(self):
         self.setColumnHidden(5, not any(self.topLevelItem(i).text(5) for i in range(self.topLevelItemCount())))
         self.spread_columns()
+        self.fit_height()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -840,12 +962,6 @@ class SizeTable(QTreeWidget):
         spare = max(0, self.viewport().width() - sum(widths)) // len(cols)
         for c, width in enumerate(widths):
             self.setColumnWidth(c, width + spare)
-
-    def sizeHint(self):
-        hint = super().sizeHint()
-        hint.setHeight(128)  # Header and three rows, with room for wrapped descriptions.
-        return hint
-
 
 class Discover(QWidget):
     """Download models: every family and size setup offers, what fits this machine, uncensored versions from Hugging Face,
@@ -908,38 +1024,20 @@ class Discover(QWidget):
         self.links.setSpacing(6)
         self.warning = QLabel(wordWrap=True, objectName="muted", textFormat=Qt.TextFormat.PlainText)
         self.readme = Readme()
+        self.readme_card = QFrame(objectName="readmeCard")
+        card_lay = QVBoxLayout(self.readme_card)
+        card_lay.setContentsMargins(0, 0, 0, 0)
+        card_lay.addWidget(self.readme)
         self.repo = None
         self.options_label = QLabel("DOWNLOAD OPTIONS", objectName="caption")
+        self.options_label.setContentsMargins(0, 6, 0, 0)
         self.readme_label = QLabel("README", objectName="caption")
+        self.readme_label.setContentsMargins(0, 14, 0, 0)
         self.sizes = SizeTable(rootIsDecorated=False, uniformRowHeights=True)
         self.sizes.setHeaderLabels(["Size", "Download", "RAM", "Fit", "Source", "Status"])
         self.sizes.headerItem().setToolTip(2, "Estimated RAM needed")
         self.sizes.header().setMinimumSectionSize(55)
         self.sizes.currentItemChanged.connect(self.size_changed)
-        options = QWidget()
-        ol = QVBoxLayout(options)
-        ol.setContentsMargins(0, 0, 0, 0)
-        ol.setSpacing(6)
-        ol.addWidget(self.options_label)
-        ol.addWidget(self.sizes, 1)
-        options.setMinimumHeight(90)
-        readme = QWidget()
-        rl = QVBoxLayout(readme)
-        rl.setContentsMargins(0, 10, 0, 0)
-        rl.setSpacing(6)
-        rl.addWidget(self.readme_label)
-        rl.addWidget(self.readme, 1)
-        readme.setMinimumHeight(100)
-        self.details = QSplitter(Qt.Orientation.Vertical, childrenCollapsible=False)
-        self.details.addWidget(options)
-        self.details.addWidget(readme)
-        self.details.setStretchFactor(0, 0)
-        self.details.setStretchFactor(1, 1)
-        self.split_user = False
-        self.details.splitterMoved.connect(self.split_moved)
-        state = QSettings("polystrata", "manager").value("discoverSplit")
-        if state and self.details.restoreState(state):
-            self.split_user = True
         self.size_about = QLabel(wordWrap=True)
         self.size_about.setContentsMargins(0, 4, 0, 0)
         self.size_about.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -980,15 +1078,17 @@ class Discover(QWidget):
         r = QVBoxLayout(content)
         r.setContentsMargins(0, 2, 6, 0)
         r.setSpacing(8)
-        for x in (self.title, self.about, self.stats, self.links, self.warning, self.details, self.size_about, self.opts, where):
+        for x in (self.title, self.about, self.stats, self.links, self.warning, self.options_label, self.sizes,
+                  self.size_about, self.opts, where, go, self.readme_label, self.readme_card):
             (r.addLayout if isinstance(x, QHBoxLayout) else r.addWidget)(x)
-        r.setStretchFactor(self.details, 1)
-        self.detail = content
+        self.detail_scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
+        self.detail_scroll.setWidget(content)
+        for w in (self.sizes, self.readme):
+            w.viewport().installEventFilter(self)
         self.prompt = QLabel("Select a model to see available sizes.", objectName="muted",
                              alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         column.addWidget(self.prompt, 1)
-        column.addWidget(self.detail, 1)
-        column.addLayout(go)
+        column.addWidget(self.detail_scroll, 1)
         split = QSplitter(childrenCollapsible=False)
         left = QWidget()
         lv = QVBoxLayout(left)
@@ -1026,25 +1126,14 @@ class Discover(QWidget):
         lay.addWidget(self.downloads_box)
         self.entry_changed(None)
 
-    def split_moved(self, *_):
-        self.split_user = True
-
-    def fit_details(self):
-        """Sizes the options table to its rows (up to half the space) and gives the rest to the README, until the user
-        drags the divider themselves."""
-        if self.split_user or self.details.height() <= 0:
-            return
-        rows = 2 * self.sizes.frameWidth() + self.sizes.header().sizeHint().height()
-        for i in range(self.sizes.topLevelItemCount()):
-            rows += max(self.sizes.sizeHintForRow(i), 24)
-        heading = self.options_label.sizeHint().height() + 6
-        total = self.details.height() - self.details.handleWidth()
-        options = max(90, min(rows + heading, int(total * 0.5), 320))
-        self.details.setSizes([options, max(0, total - options)])
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.fit_details()
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Wheel and obj in (self.sizes.viewport(), self.readme.viewport()):
+            step = event.pixelDelta().y() or event.angleDelta().y() // 2
+            if step:
+                bar = self.detail_scroll.verticalScrollBar()
+                bar.setValue(bar.value() - step)
+                return True
+        return super().eventFilter(obj, event)
 
     def running(self):
         return any(run.running() for run in self.runs.values())
@@ -1349,9 +1438,9 @@ class Discover(QWidget):
 
     def entry_changed(self, item, _prev=None):
         d = item and item.data(Qt.ItemDataRole.UserRole)
-        self.detail.setVisible(bool(d))
+        self.detail_scroll.setVisible(bool(d))
         self.prompt.setVisible(not d)
-        self.sizes.scrollToTop()
+        self.detail_scroll.verticalScrollBar().setValue(0)
         self.info = {}
         self.repo = None
         self.sizes.blockSignals(True)
@@ -1424,7 +1513,6 @@ class Discover(QWidget):
         n = self.sizes.topLevelItemCount()
         self.options_label.setText(f"DOWNLOAD OPTIONS ({n})")
         self.sizes.fit_columns()
-        QTimer.singleShot(0, self.fit_details)
         errors = [f"{repo} · {result}" for repo, result in self.info.items() if isinstance(result, Exception)]
         message = "Reading files from Hugging Face…" if None in self.info.values() else (
             "Couldn't load files from " + ", ".join(errors) if errors else

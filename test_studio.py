@@ -26,7 +26,8 @@ os.environ.update(POLYSTRATA_UNIT="polystrata-test", POLYSTRATA_DIR=str(ROOT), X
 sys.path.insert(0, str(HERE))
 
 from PyQt6.QtCore import Qt  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QListWidgetItem, QMessageBox  # noqa: E402
+from PyQt6.QtGui import QContextMenuEvent  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QListWidgetItem, QMenu, QMessageBox  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 import installer as I  # noqa: E402
@@ -349,6 +350,23 @@ class StudioTest(unittest.TestCase):
         self.w.closeEvent(e)
         self.assertEqual(stopped, runs)
         e.accept.assert_called_once()
+
+
+    def test_right_click_on_a_model_opens_its_actions(self):
+        self.w.show()
+        item = self.w.cards[self.w.cur]
+        rect = self.w.models.visualItemRect(item)
+        seen = []
+        event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, rect.center(),
+                                  self.w.models.viewport().mapToGlobal(rect.center()))
+        with mock.patch.object(QMenu, "exec", lambda menu, *a: seen.append(menu)):
+            app.sendEvent(self.w.models.viewport(), event)
+        actions = {a.text(): a for a in seen[0].actions()}
+        self.assertTrue({"Start", "Stop", "Open chat", "Show in folder", "Copy model path",
+                         "Copy settings path", "Remove from list…"} <= actions.keys())
+        actions["Copy model path"].trigger()
+        self.assertEqual(app.clipboard().text(), M.model_path(self.w.selected()[1]))
+        self.w.hide()
 
 
 class DownloadTest(unittest.TestCase):

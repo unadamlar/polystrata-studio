@@ -1286,6 +1286,7 @@ class Manager(QWidget):
         side_lay.setSpacing(5)
         self.sidebar = side
         self.models.itemClicked.connect(lambda _: self.pages.setCurrentIndex(0))
+        self.models.menu_requested.connect(self.model_menu)
 
         top = QFrame(objectName="top")
         self.header = header = QHBoxLayout(top)
@@ -1715,6 +1716,11 @@ class Manager(QWidget):
         self.update_buttons()
         self.on_change()
 
+    def profile_entries(self, paths):
+        lengths = [profile_context(self.by_name(p.name)[1]) for p in paths]
+        return [(p, length if lengths.count(length) == 1 else f"{length} · {p.stem.removeprefix('strata-')}")
+                for p, length in zip(paths, lengths)]
+
     def show_profiles(self):
         paths = self.cards[self.cur].paths
         self.profile.clear()
@@ -1722,9 +1728,7 @@ class Manager(QWidget):
         self.remove_btn.setToolTip("Remove selected configuration" if len(paths) > 1 else "Remove model from list")
         self.remove_btn.setAccessibleName(self.remove_btn.toolTip())
         if len(paths) > 1:
-            lengths = [profile_context(self.by_name(p.name)[1]) for p in paths]
-            for i, (p, length) in enumerate(zip(paths, lengths)):
-                label = length if lengths.count(length) == 1 else f"{length} · {p.stem.removeprefix('strata-')}"
+            for i, (p, label) in enumerate(self.profile_entries(paths)):
                 self.profile.addItem(label, p)
                 self.profile.setItemData(i, str(p), Qt.ItemDataRole.ToolTipRole)
             self.profile.setCurrentIndex(paths.index(self.cur))
@@ -1827,6 +1831,42 @@ class Manager(QWidget):
         _, c = self.selected()
         if c and (m := model_path(c)):
             open_in_file_explorer(m)
+
+    def model_menu(self, item, pos):
+        """Right-click actions for a model row: start, stop, chat, paths, configuration and removal."""
+        p, c = self.selected()
+        if not c or self.cards.get(self.cur) is not item:
+            return
+        paths = item.paths
+        menu = QMenu(self)
+
+        def add(text, slot, enabled=True):
+            action = menu.addAction(text)
+            action.setEnabled(enabled)
+            action.triggered.connect(slot)
+            return action
+
+        add(self.start_btn.text(), self.start, self.start_btn.isEnabled())
+        add("Stop", self.stop, self.stop_btn.isEnabled())
+        add("Open chat", self.chat_btn.click, self.chat_btn.isEnabled())
+        menu.addSeparator()
+        m = model_path(c)
+        if m:
+            add("Show in folder", self.open_model_folder)
+            add("Copy model path", lambda: QApplication.clipboard().setText(m))
+        add("Copy settings path", lambda: QApplication.clipboard().setText(str(p)))
+        if model_missing(c):
+            add("Find model file…", self.locate)
+        if len(paths) > 1:
+            sub = menu.addMenu("Configuration")
+            for q, label in self.profile_entries(paths):
+                action = sub.addAction(label)
+                action.setCheckable(True)
+                action.setChecked(q == p)
+                action.triggered.connect(lambda _=False, q=q: self.choose_config(q))
+        menu.addSeparator()
+        add("Remove configuration…" if len(paths) > 1 else "Remove from list…", self.remove_model)
+        menu.exec(pos)
 
     def refilter(self):
         text = self.search.text().strip().lower()
@@ -2828,7 +2868,6 @@ class Manager(QWidget):
         st.setValue("geometry", self.saveGeometry())
         st.setValue("split", self.split.saveState())
         st.setValue("vsplit", self.vsplit.saveState() if self.log_toggle.isChecked() else self.open_log_state)
-        st.setValue("discoverSplit", self.discover.details.saveState())
         e.accept()
 
 

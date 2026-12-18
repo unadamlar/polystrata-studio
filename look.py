@@ -6,6 +6,7 @@ from pathlib import Path
 from PyQt6.QtCore import QModelIndex, QRectF, QSettings, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
+    QContextMenuEvent,
     QDrag,
     QFont,
     QFontDatabase,
@@ -122,6 +123,8 @@ QPushButton#contextMode:checked { background: #493126; border-color: ACCENT; col
 QComboBox QAbstractItemView { background: #242627; border: 1px solid #515455; selection-background-color: #73402b; }
 QPlainTextEdit { font-size: 9pt; background: #141617; padding: 10px; }
 QTextBrowser { background: #17191a; border: 1px solid #393c3e; selection-background-color: #88432a; }
+QTextBrowser#readme { background: transparent; border: none; }
+QFrame#readmeCard { background: #1f2122; border: 1px solid #35383a; border-radius: 8px; }
 QListWidget { padding: 0; border: none; outline: none; }
 QPushButton { background: #303234; border: 1px solid #414445; border-radius: 5px; padding: 7px 14px; }
 QPushButton:hover { background: #3e4142; border-color: #55595b; }
@@ -138,7 +141,7 @@ QPushButton#flat:disabled { color: #747779; }
 QPushButton#nav { font-weight: 600; }
 QPushButton#nav:checked { background: #303234; color: #ffab80; }
 QPushButton#family { text-align: left; padding: 0 5px; background: transparent; border: none;
-    color: #a4a7a9; font-size: 8.5pt; font-weight: 700; }
+    color: #a4a7a9; font-size: 8pt; font-weight: 700; }
 QPushButton#family:hover, QPushButton#family:focus { background: #27292a; color: white; }
 QPushButton#small { padding: 4px 9px; font-size: 9pt; }
 QPushButton#userec { background: transparent; border: none; color: GREEN; padding: 2px 0; font-size: 8.5pt; }
@@ -189,7 +192,6 @@ QScrollBar::handle:hover { background: #727679; }
 QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page { height: 0; width: 0; background: none; }
 QSplitter::handle:horizontal { background: #383a3c; width: 1px; margin: 0 1px; }
-QSplitter::handle:vertical { background: #383a3c; height: 1px; margin: 5px 0; }
 QSplitter#logsplit::handle { background: #1b1d1e; }
 QSplitter::handle:hover { background: ACCENT; }
 QToolTip { background: #2c2e30; color: #eeece7; border: 1px solid #595c5e; padding: 7px; }
@@ -210,25 +212,19 @@ class ModelList(QStyledItemDelegate):
     def title(self, option, index):
         font = QFont(option.font)
         font.setWeight(QFont.Weight.DemiBold)
-        # Measure before and after the scrollbar appears with the same wrap width.
+        # Measure before and after the scrollbar appears with the same available width.
         view = self.parent()
         width = max(1, view.width() - view.verticalScrollBar().sizeHint().width() - 26)
-        fm = QFontMetrics(font)
-        wrap = Qt.TextFlag.TextWordWrap
-        bounds = fm.boundingRect(0, 0, width, 10000, wrap, index.data() or "")
-        if bounds.width() > width:
-            wrap = Qt.TextFlag.TextWrapAnywhere
-            bounds = fm.boundingRect(0, 0, width, 10000, wrap, index.data() or "")
-        return font, QRectF(13, 10, width, bounds.height()), wrap
+        bounds = QFontMetrics(font).boundingRect(index.data() or "")
+        return font, QRectF(13, 5, width, bounds.height())
 
     def sizeHint(self, option, index):
         if index.data(self.SECTION):
-            return QSize(1, 28)
+            return QSize(1, 24)
         if index.data(self.HEADER):
-            return QSize(1, 38)
-        _, rect, _ = self.title(option, index)
-        height = int(rect.bottom()) + 31 + (20 if index.data(self.CHIPS) else 0)
-        return QSize(1, height)
+            return QSize(1, 30)
+        _, rect = self.title(option, index)
+        return QSize(1, int(rect.bottom()) + 5)
 
     def paint(self, p, option, index):
         if index.data(self.SECTION):
@@ -242,7 +238,7 @@ class ModelList(QStyledItemDelegate):
             small.setBold(True)
             p.setFont(small)
             p.setPen(QColor(GREY))
-            p.drawText(r.adjusted(12, 6, 0, 0), Qt.AlignmentFlag.AlignVCenter, index.data())
+            p.drawText(r.adjusted(12, 4, 0, 0), Qt.AlignmentFlag.AlignVCenter, index.data())
             p.restore()
             return
         selected = option.state & QStyle.StateFlag.State_Selected
@@ -250,22 +246,38 @@ class ModelList(QStyledItemDelegate):
             p.fillRect(r, QColor("#372a23"))
         elif option.state & QStyle.StateFlag.State_MouseOver:
             p.fillRect(r, QColor("#27292a"))
-        font, rect, wrap = self.title(option, index)
+        font, rect = self.title(option, index)
+        sfm = QFontMetrics(small)
+        bold = QFont(small)
+        bold.setBold(True)
+        bfm = QFontMetrics(bold)
+        left, right = 13.0, option.rect.width() - 13.0
+        sub = index.data(self.SUB) or ""
+        chips = index.data(self.CHIPS) or []
+        chips_w = sum(bfm.horizontalAdvance(t) for t, _ in chips) + 10 * max(0, len(chips) - 1)
+        sub_w = sfm.horizontalAdvance(sub) if sub else 0.0
+        # Keep room for the name; drop the size before squeezing the name too far.
+        sub_x = right - chips_w - (10 if chips else 0) - sub_w
+        if sub and sub_x < left + 70:
+            sub, sub_w, sub_x = "", 0.0, right - chips_w - (10 if chips else 0)
+        title_right = (sub_x if sub else right - chips_w) - 8
         p.setFont(font)
         p.setPen(QColor("#ffac82" if selected else "#e8e8e5"))
-        p.drawText(rect, wrap, index.data() or "")
+        name = QFontMetrics(font).elidedText(index.data() or "", Qt.TextElideMode.ElideRight,
+                                             max(1, int(title_right - rect.left())))
+        p.drawText(QRectF(rect.left(), 0, max(1, title_right - rect.left()), r.height()),
+                   Qt.AlignmentFlag.AlignVCenter, name)
         p.setFont(small)
-        p.setPen(QColor("#afb1b2"))
-        sub = QRectF(rect.left(), rect.bottom() + 3, rect.width(), 18)
-        p.drawText(sub, Qt.AlignmentFlag.AlignVCenter,
-                   QFontMetrics(small).elidedText(index.data(self.SUB) or "", Qt.TextElideMode.ElideRight, int(rect.width())))
-        small.setBold(True)
-        p.setFont(small)
-        line = sub.translated(0, 20)
-        for text, colour in index.data(self.CHIPS) or []:
+        if sub:
+            p.setPen(QColor("#afb1b2"))
+            p.drawText(QRectF(sub_x, 0, sub_w, r.height()), Qt.AlignmentFlag.AlignVCenter, sub)
+        p.setFont(bold)
+        x = right - chips_w
+        for text, colour in chips:
             p.setPen(QColor(colour))
-            p.drawText(line, Qt.AlignmentFlag.AlignVCenter, text)
-            line.setLeft(line.left() + QFontMetrics(small).horizontalAdvance(text) + 12)
+            w = bfm.horizontalAdvance(text)
+            p.drawText(QRectF(x, 0, w, r.height()), Qt.AlignmentFlag.AlignVCenter, text)
+            x += w + 10
         p.restore()
 
 
@@ -283,6 +295,8 @@ class FamilyButton(QPushButton):
 
 
 class InstalledModels(QListWidget):
+    menu_requested = pyqtSignal(object, object)
+
     def __init__(self):
         super().__init__()
         self.setItemDelegate(ModelList(self))
@@ -320,6 +334,7 @@ class InstalledModels(QListWidget):
         head.setData(ModelList.SECTION, True)
         self.insertItem(first, head)
         button = FamilyButton((family or "Other models").replace("&", "&&"), objectName="family", checkable=True,
+                              focusPolicy=Qt.FocusPolicy.TabFocus,
                               cursor=Qt.CursorShape.PointingHandCursor, toolTip="Click to expand or collapse. Drag to reorder families.")
         button.dragged.connect(lambda: self.drag_item(head))
         self.setItemWidget(head, button)
@@ -342,6 +357,23 @@ class InstalledModels(QListWidget):
         self.line.hide()
         self.outline.hide()
         self.pending_move = None
+
+    def contextMenuEvent(self, event):
+        item = self.itemAt(event.pos())
+        keyboard = event.reason() == QContextMenuEvent.Reason.Keyboard
+        if item is None and keyboard:
+            item = self.currentItem()
+        if not item or not item.paths:
+            event.ignore()
+            return
+        if self.currentItem() is not item:
+            self.setCurrentItem(item)
+        if keyboard:
+            pos = self.viewport().mapToGlobal(self.visualItemRect(item).center())
+        else:
+            pos = event.globalPos()
+        self.menu_requested.emit(item, pos)
+        event.accept()
 
     def startDrag(self, actions):
         self.drag_item(self.currentItem())

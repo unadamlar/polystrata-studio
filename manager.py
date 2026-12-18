@@ -2878,6 +2878,7 @@ def open_manager(previous=None):
         previous.hide()
         previous.deleteLater()
     w.show()
+    w.discover.load()                                   # read in the background now, so the Download page opens at once
     if not w.cfgs:
         w.show_discover()
 

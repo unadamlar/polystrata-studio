@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchmark import Benchmarks  # noqa: E402
 from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING, SECTIONS, SETUP_FLAGS  # noqa: E402
 from installer import NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, SetupRun, Welcome, interrupt, start_setup, venv_python  # noqa: E402
-from look import ACCENT, AMBER, GREEN, GREY, RED, ModelList, Strata, icon, style  # noqa: E402
+from look import ACCENT, AMBER, GREEN, GREY, RED, ModelList, icon, style  # noqa: E402
 
 
 def is_install(d):
@@ -1327,8 +1327,6 @@ class Manager(QWidget):
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         info_lay.addWidget(self.model_title)
-        self.art = Strata()
-        info_lay.addWidget(self.art)
         self.open_folder_btn = QPushButton(icon("folder"), " Show in folder", objectName="small")
         self.open_folder_btn.clicked.connect(self.open_model_folder)
         model_head = QHBoxLayout()
@@ -1516,7 +1514,6 @@ class Manager(QWidget):
         self.header.setContentsMargins(22, padding, 20, padding)
         self.sidebar.setFixedWidth(234 if self.width() < 1180 else 272)
         self.brand.setFixedWidth(self.sidebar.width() - 12)
-        self.art.setFixedHeight(max(48, min(104, self.height() - 660)))
         self.meta_grid.setVerticalSpacing(5 if self.height() < 790 else 9)
 
     def first_output(self):

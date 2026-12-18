@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBox
                              QSizePolicy, QSplitter, QTabWidget, QTextBrowser,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from look import ACCENT, AMBER, GREEN, GREY, RED, ModelList, Strata, icon
+from look import ACCENT, AMBER, GREEN, GREY, RED, ModelList, icon
 
 WINDOWS = sys.platform == "win32"
 REPO = "https://github.com/simplexai-labs/PolyStrata.git"
@@ -611,7 +611,7 @@ class Welcome(QWidget):
     def __init__(self):
         super().__init__(objectName="root")
         self.setWindowTitle("Install PolyStrata")
-        self.resize(760, 640)
+        self.resize(760, 540)
         self.proc, self.checks = None, []
         title = QLabel("Install PolyStrata", objectName="title")
         intro = QLabel("Run models locally with your graphics card and system RAM. Choose a folder for PolyStrata, "
@@ -651,7 +651,7 @@ class Welcome(QWidget):
         lay = QVBoxLayout(box)
         lay.setContentsMargins(24, 24, 24, 24)
         lay.setSpacing(10)
-        for w in (title, intro, Strata(), pc, self.problems, QLabel("INSTALL TO", objectName="caption")):
+        for w in (title, intro, pc, self.problems, QLabel("INSTALL TO", objectName="caption")):
             lay.addWidget(w)
         lay.addLayout(row)
         lay.addWidget(self.space)

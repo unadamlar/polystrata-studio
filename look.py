@@ -1,11 +1,11 @@
-"""Shared desktop theme, model artwork and list rows."""
+"""Shared desktop theme and model list rows."""
 import os
 from functools import lru_cache
 from pathlib import Path
 
 from PyQt6.QtCore import QRectF, QSize, Qt
-from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PyQt6.QtWidgets import QStyle, QStyledItemDelegate, QWidget
+from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QPixmap
+from PyQt6.QtWidgets import QStyle, QStyledItemDelegate
 
 ACCENT = "#ff783e"
 GREEN, AMBER, RED, GREY = "#86d9b2", "#efbd70", "#ff8e83", "#a4a7a9"
@@ -37,31 +37,6 @@ def icon(name, colour="#c4c6c7"):
                      'stroke-linecap="round" stroke-linejoin="round"/></svg>'.encode())
     pix.setDevicePixelRatio(2)
     return QIcon(pix)
-
-
-class Strata(QWidget):
-    """A cross-section drawn at the width of the model pane."""
-
-    def __init__(self):
-        super().__init__()
-        self.setFixedHeight(104)
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.scale(self.width() / 460, self.height() / 104)
-        lines = min(22, self.height() // 4)
-        for i in range(lines + 1):
-            t = i / lines
-            path = QPainterPath()
-            path.moveTo(-2, 55 + 31 * t)
-            path.cubicTo(64, 54 + 42 * t, 89, 8 + 85 * t, 158, 36 + 32 * t)
-            path.cubicTo(249, 73 - 17 * t, 258, 59 - 26 * t, 333, 21 + 40 * t)
-            path.cubicTo(394, -10 + 109 * t, 413, 44 + 17 * t, 462, 22 + 60 * t)
-            colour = QColor(ACCENT)
-            colour.setAlpha(int(245 - 176 * t))
-            p.setPen(QPen(colour, 0))
-            p.drawPath(path)
 
 
 def style():
@@ -108,9 +83,8 @@ QLabel#chip[state="busy"] { background: ACCENT; }
 QLabel#chip[state="loading"] { background: AMBER; }
 QLabel#chip[state="failed"] { background: RED; }
 QLabel#rowtitle[changed="true"] { color: #ffab80; }
-QFrame#row { border-left: 2px solid transparent; }
 QFrame#row:hover { background: #292c2d; }
-QFrame#row[changed="true"] { background: #302924; border-left: 2px solid ACCENT; }
+QFrame#row[changed="true"] { background: #2b2d2e; }
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit {
     background: #17191a; border: 1px solid #393c3e; border-radius: 4px; padding: 5px 8px;
     selection-background-color: #88432a; selection-color: white; }
@@ -146,7 +120,7 @@ QPushButton#flat, QPushButton#nav { background: transparent; border: none; text-
 QPushButton#flat:hover, QPushButton#nav:hover { background: #252728; color: white; }
 QPushButton#flat:disabled { color: #747779; }
 QPushButton#nav { font-weight: 600; }
-QPushButton#nav:checked { background: #303234; color: #ffab80; }
+QPushButton#nav:checked { background: #303234; color: white; }
 QPushButton#small { padding: 4px 9px; font-size: 9pt; }
 QPushButton#userec { background: transparent; border: none; color: GREEN; padding: 2px 0; font-size: 8.5pt; }
 QPushButton#userec:hover { background: #294239; }
@@ -257,13 +231,12 @@ class ModelList(QStyledItemDelegate):
             r.setHeight(r.height() - 26)
         selected = option.state & QStyle.StateFlag.State_Selected
         if selected:
-            p.fillRect(r, QColor("#372a23"))
-            p.fillRect(QRectF(0, 0, 3, r.height()), QColor(ACCENT))
+            p.fillRect(r, QColor("#383b3d"))
         elif option.state & QStyle.StateFlag.State_MouseOver:
             p.fillRect(r, QColor("#27292a"))
         font, rect, wrap = self.title(option, index)
         p.setFont(font)
-        p.setPen(QColor("#ffac82" if selected else "#e8e8e5"))
+        p.setPen(QColor("white" if selected else "#e8e8e5"))
         p.drawText(rect, wrap, index.data() or "")
         p.setFont(small)
         p.setPen(QColor("#afb1b2"))

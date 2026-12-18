@@ -1,6 +1,6 @@
 ---
 name: update-polystrata
-description: Update the installed PolyStrata engine and bring PolyStrata Studio in sync with its features, defaults and recommendations. Use for “do an update” in the Studio repo, “update PolyStrata”, or a Studio compatibility review. Keep check-only requests read-only and respect explicit limits on scope.
+description: Update the PolyStrata installation selected in Studio and align Studio with its features, defaults and recommendations. Use for “do an update” in the Studio repo, “update PolyStrata”, or a Studio compatibility review. Keep check-only requests read-only and respect explicit limits on scope.
 ---
 
 # Update PolyStrata and Studio
@@ -9,13 +9,33 @@ A general update covers the installed engine first, then Studio. Review Studio e
 
 ## Establish the baseline
 
-- Check the host, worktrees, branches, tracking remotes, local changes and repo instructions for both checkouts. From Studio, use `python3 -c 'import manager; print(manager.find_root())'` to locate the installation Studio uses. Check which checkout the app launcher starts.
+- Check which Studio checkout the app launcher starts. From there run `python3 -c 'import manager as m, installer as i; r=m.find_root(); print("selected", r, "managed", i.managed_root(), "data", r and i.data_dir(r))'`. Check for a launcher or shell `POLYSTRATA_DIR` override. It takes precedence over the saved selection. Target only the selected engine unless the user names another. If no engine is found, report that before attempting setup.
+- Check the host, worktrees, branches, tracking remotes, local changes and repo instructions for Studio and the target engine.
 - Record both starting revisions. Fetch both tracking remotes and inspect incoming commits and diffs. For a check-only request, report availability without installing or editing. Protect local commits and untracked work. Keep unrelated branches separate.
 - Before running setup, take private temporary copies of `terminal/strata-*.json`, capture the current engine help and build metadata, and record server state. Check Studio's user service and outside servers. Use the live model identity from `/health` because the server can switch models. Avoid interrupting active requests.
 
 ## Update the installation
 
-- Announce the command and expected stages before a long build. When an update is needed, stop the affected idle server and run `./setup.sh --update` from PolyStrata, or `START-HERE.bat --update` on Windows. Setup pulls code, updates dependencies, refreshes the engine and checks model configs. Keep the existing backend and build method.
+- Announce the command and expected stages before a long build. When an update is needed, stop the affected idle server. Setup pulls code, updates dependencies, refreshes the engine and checks model configs. Keep the existing backend and build method.
+- Run setup through Studio's `installer.start_setup`. It selects the platform launcher, passes the shared data folder and isolates managed installs with `STRATA_SETTINGS_FILE`. Running setup directly can move files or rewrite another install's configs. Keep GGUFs in place and preserve each installation's own settings. For the selected engine run this from Studio with its Python interpreter.
+
+```python
+from PyQt6.QtCore import QCoreApplication, QProcess
+from installer import start_setup
+from manager import find_root
+
+app = QCoreApplication([])
+root = find_root()
+if root is None:
+    raise SystemExit("No PolyStrata installation found")
+proc = QProcess()
+proc.setProcessChannelMode(QProcess.ProcessChannelMode.ForwardedChannels)
+start_setup(proc, root, "--update")
+if not proc.waitForFinished(-1) or proc.exitStatus() != QProcess.ExitStatus.NormalExit:
+    raise SystemExit(proc.errorString())
+raise SystemExit(proc.exitCode())
+```
+
 - Check the exit code **and** setup output. Setup can succeed while retaining an older binary. Read back the revision, installed executable's `--help` and adjacent `BUILD.json`. For a local strata-poly build compare its `src` with `setup.source_hash(setup.ENGINE_SOURCES)` using PolyStrata's Python from `terminal/`. The version string alone can stay unchanged.
 - Compare parsed configs with the backups. Resolve unexpected changes to user settings without overwriting concurrent edits. Keep secrets out of logs and commits. Restore the original server state after verification, including the loaded model if one was running.
 - Fast-forward Studio from its tracking branch when applicable. If histories diverge, preserve both. Don't reset local work or update a different checkout by accident.

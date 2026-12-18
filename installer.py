@@ -330,11 +330,13 @@ def repo_variants(info, shared=None):
     for f in info.get("siblings", []):
         path = f["rfilename"]
         low = path.lower()
-        if not low.endswith(".gguf") or any(t in low for t in ("mmproj", "imatrix", "-ple-", "\\", ":")):
+        if any(t in low for t in ("mmproj", "imatrix", "-ple-", "\\", ":")):
             continue
         file = (path, f.get("size") or 0, (f.get("lfs") or {}).get("sha256"))
         if Path(path).name == shared:
             table = file
+        elif not low.endswith(".gguf"):
+            continue
         elif Path(low).name.startswith(("mtp-", "dspark-")):
             drafts.append(file)
         elif not low.startswith("ngram/") and "dflash" not in low:
@@ -344,8 +346,9 @@ def repo_variants(info, shared=None):
     for v, files in variants.items():
         files.sort()
         first = files[0][0]
-        if table and len(files) == 1 and first.endswith("-00001-of-00002.gguf"):
-            files.append(table)
+        if table and first.endswith("-00001-of-00002.gguf") and (len(files) == 1 or table[0].endswith(".gguf_file")):
+            # Swift also publishes a much larger BF16 shard. Setup uses the shared Q8 table.
+            files[1:] = [table]
         elif match := re.search(r"-\d{5}-of-(\d{5})\.gguf$", first, re.I):
             if len(files) != int(match[1]) or any(not p.lower().endswith(f"-{i:05d}-of-{match[1]}.gguf")
                                                   for i, (p, _, _) in enumerate(files, 1)):

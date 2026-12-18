@@ -154,9 +154,9 @@ section(
     Setting("--basinkv-hot-quant", "BasinKV GPU format", "choice", "fp16",
             "With BasinKV, q8_0 nearly halves the memory for recent tokens. Leave the regular memory format at default.",
             choices=("fp16", "q8_0"), models=QWEN35 + QWEN4),
-    *([Setting("--basinkv-pool-mib", "Shared BasinKV memory", "text", "off",
-               "Metal only. Share a pool across requests. Enter MiB or auto.", advanced=True, models=QWEN35 + QWEN4)]
-      if sys.platform == "darwin" else []),
+    Setting("--basinkv-pool-mib", "Shared BasinKV memory", "text", "off",
+            "Share one RAM pool across requests instead of reserving space for each chat. Enter auto or a size "
+            "in MiB. A request can fail if the pool fills up. Requires BasinKV.", advanced=True, models=QWEN35 + QWEN4),
     Setting("--basinkv-qsa", "BasinKV: use the model's own index", "flag", "off",
             "BasinKV only: picks the blocks with Qwen4's own attention index instead of the index type above. It keeps "
             "that index in VRAM.", advanced=True, models=QWEN4),
@@ -164,8 +164,8 @@ section(
 
 section(
     "Speed",
-    Setting("--no-draft", "MTP drafting", "noflag", "on",
-            "The model guesses a few words ahead with its built-in draft layer and checks them in one go. When the "
+    Setting("--no-draft", "Drafting", "noflag", "on",
+            "The model guesses ahead with its built-in MTP layer or an external drafter. When the "
             "guesses are right, replies come much faster. By default, drafting runs at temperature zero. Leviathan "
             "also allows drafting with sampling.",
             "On (PolyStrata's default).", "default"),
@@ -177,10 +177,12 @@ section(
             "Also guesses the next words by finding an earlier place where the last few words appeared. Helps with "
             "code and quoted text.", "Leave unset.", "default"),
     Setting("--draft-model", "External drafter", "text", "none (built-in draft layer)",
-            "Path to a separate draft model, for models that have one (setup can download some with --drafter)."),
+            "Path to a separate draft model. Recent engines ignore this path when drafting is off. "
+            "On Qwen4, clear it to return to the embedded MTP layer."),
     Setting("--draft-vocab", "Draft vocabulary", "int",
             lambda ctx: "131072 tokens" if ctx.get("arch") in QWEN35 + QWEN4 else "all of it",
-            "The draft layer only guesses among the first N tokens of the vocabulary (0 = all).", advanced=True),
+            "The draft layer only guesses among the first N tokens of the vocabulary (0 = all). "
+            "Qwen4 DFlash2 can use the full vocabulary on Metal or with shortlist screening.", advanced=True),
     Setting("--draft-vocab-file", "Draft word list", "text", "none",
             lambda ctx: f"PolyStrata ships an English and Chinese word list at {ctx['draft_vocab']}. "
             "Use it instead of a numeric draft vocabulary. " +
@@ -192,7 +194,9 @@ section(
             "Use 4-bit weights for guesses on CUDA or HIP. This takes about 117 MiB with the supplied list. "
             "Native CUDA drafting can read the original weights directly, so switching this on can cost extra VRAM.",
             "Try with the supplied list for speed. Leave off if VRAM is tight.", "on", models=QWEN4),
-    Setting("--mtp-window", "MTP window", "int", "8 for Qwen4 with window ≥ 8, otherwise 4",
+    Setting("--mtp-window", "MTP window", "int",
+            lambda ctx: "8 with a draft window of 8, otherwise up to 4" if ctx.get("arch") in QWEN4
+            and (ctx.get("sm") or 8) >= 8 else "up to 4",
             "How many tokens the draft layer can check together, up to the draft window. Use 4 for the older behavior.",
             "Leave automatic so the engine can choose the window for this model.", "default", advanced=True),
     Setting("--leviathan", "Draft sampled replies (Leviathan)", "flag", "off",
@@ -249,6 +253,10 @@ section(
 
 section(
     "GPU and RAM",
+    Setting("--max-vram-mib", "Model VRAM limit (MiB)", "int",
+            lambda ctx: ctx.get("max_vram") or "0 = off",
+            "Limit the model’s GPU budget by keeping fewer experts in VRAM. Required allocations can still exceed "
+            "the limit. Set 0 to override a limit from STRATA_MAX_VRAM_MIB."),
     Setting("--vram-reserve-mib", "VRAM left free", "int", vram_reserve,
             "VRAM, in MB, the engine leaves free for other programs (the desktop, browser). Everything else goes to the "
             "model. The default is one number, but the engine picks it itself: 1/32 of the card (256 to 768 MB) at "
@@ -300,9 +308,16 @@ section(
             "Share of the RAM-held experts the CPU computes while a prompt is read.", advanced=True),
     Setting("--stage-mib", "Prompt staging buffer", "int", "128 MB (grows on long reads)",
             "VRAM that RAM-held experts pass through while a prompt is read.", advanced=True),
+    *([Setting("--stage-fit", "Size staging buffer automatically", "choice", "automatic with Metal tuning",
+               "Fit experts into the staging buffer in balanced mode. A positive buffer size takes priority.",
+               choices=("on", "off"), advanced=True),
+       Setting("--moe-agg", "Group prompt batches by expert", "choice", "automatic with Metal tuning",
+               "Process prompt batches that use the same experts together on Metal.",
+               choices=("on", "off"), advanced=True)] if sys.platform == "darwin" else []),
     Setting("--stage-ahead", "Stage ahead from", "int", "1024 tokens (0 = never)",
             "From this many prompt tokens, copies experts before routing.", advanced=True),
-    Setting("--stage-ring", "Staging ring", "choice", "0",
+    Setting("--stage-ring", "Staging ring", "choice",
+            "follows Metal optimization" if sys.platform == "darwin" else "0",
             "Overlaps copying and computing in two halves of the staging buffer.", choices=("0", "1"), advanced=True),
     Setting("--stage-next", "Stage next layer", "choice", "0",
             "Copies the next layer's experts while one layer computes. Without the staging ring it gathers them in RAM "
@@ -329,15 +344,26 @@ section(
             "Most conversations kept parked.", advanced=True),
     Setting("--conversation-cache-min-tokens", "Park only chats longer than", "int", "1024 tokens",
             "Shorter conversations are not parked.", advanced=True),
-    Setting("--conversation-cache-min-free-mib", "Park only while RAM free", "int", "2560 MB",
+    Setting("--conversation-cache-min-free-mib", "Park only while RAM free", "int",
+            lambda ctx: f"{max(512, ctx['ram_mib'] // 16)} MiB" if 0 < ctx.get("ram_mib", 0) < 32768
+            and "scaled-free-ram" in (ctx.get("engine_flags") or ()) else "2560 MiB",
             "Parking stops when free RAM drops below this.", advanced=True),
     Setting("--checkpoint-dtype", "Checkpoint format", "choice", "f32",
-            "bf16 halves the RAM for recurrent state, with less precision.",
-            "Keep f32 unless checkpoint RAM is limiting chat length.", choices=("f32", "bf16"), advanced=True),
+            "Smaller formats reduce precision. bf16 halves the RAM for recurrent state.",
+            "Keep f32 unless checkpoint RAM is limiting chat length.",
+            choices=lambda ctx: ("f32", "bf16", "q8_0") if "checkpoint-q8" in (ctx.get("engine_flags") or ())
+            else ("f32", "bf16"), advanced=True),
     Setting("--park-checkpoints", "Checkpoints per parked chat", "int", "0 = all",
             "Keep 2 to 64 per chat to save RAM. Shared prefixes are kept separately. "
             "The limit also applies when saving parked chats to disk.",
             "Keep all unless parked chats use too much RAM.", advanced=True),
+    Setting("--radix-prefix", "Reuse branching prompts (Radix)", "choice",
+            lambda ctx: ctx.get("STRATA_RADIX_PREFIX", "off"),
+            "Save checkpoints where two prompts diverge and honor multiple Anthropic cache breakpoints. "
+            "Requires conversation checkpoints for branch reuse.", choices=("on", "off")),
+    Setting("--radix-fork-min", "Minimum new match for Radix", "int", "128 tokens",
+            "With Radix enabled, save a branch checkpoint after this many additional matching tokens beyond "
+            "the last checkpoint.", advanced=True),
     Setting("--shared-prefix-mib", "Shared prompt cache (MiB)", "int", "0 = off",
             "Reuse the start of prompts across requests, including parallel chats.",
             "Use when requests share a long system prompt or tool definitions."),
@@ -360,8 +386,9 @@ section(
     Setting("--pinned-session", "Pinned system prompt", "text", "none",
             "A saved session whose start (a system prompt) stays loaded for the whole run, so any prompt that "
             "starts with it skips re-reading it.", advanced=True),
-    Setting("--pin-dir", "Pinned prefixes folder", "text", "none",
-            "Folder for named saved prompt starts, reloaded at every start.", advanced=True),
+    Setting("--pin-dir", "Pinned prefixes folder", "text", "automatic",
+            "Private folder for saved prompt starts. The server can also use the pins folder under its cache "
+            "or an existing pins folder beside the config.", advanced=True),
     Setting("--pin-cache-mib", "Pinned prefixes RAM limit", "int", "0 = unlimited", "", advanced=True),
 )
 
@@ -382,9 +409,12 @@ section(
             lambda ctx: "" if ctx.get("arch") in INKLING else "default",
             choices=lambda ctx: ("none", "minimal", "low", "medium", "high", "xhigh", "max")
             if ctx.get("arch") in INKLING else ("off", "low", "high", "xhigh")),
-    Setting("cfg:reasoning_budget_tokens", "Thinking token cap", "int", "no cap",
-            "A hard limit: the server cuts the thinking off after this many tokens, closes it with \"time to give my "
-            "answer\", and lets the model answer.", ""),
+    Setting("cfg:reasoning_budget_tokens", "Thinking token cap", "int", "no explicit cap",
+            "Limit thinking before moving to the answer. A request can override this. Zero removes the explicit "
+            "cap. The server can still shorten thinking to leave room for the answer."),
+    Setting("cfg:answer_room", "Reserve room for the answer", "cbool", "on",
+            "Without a thinking budget, end thinking early when the reply limit is at least 1,024 tokens or "
+            "the context is running out. An explicit budget can still be trimmed.", advanced=True),
     Setting("cfg:preserve_thinking", "Keep earlier thinking", "cbool", "use the model template",
             "On asks supported templates to keep reasoning from earlier turns, which can use more context. "
             "Off leaves the choice to the template. Qwen4 keeps earlier thinking unless a request disables it.",
@@ -444,6 +474,13 @@ section(
 
 section(
     "Server",
+    Setting("--no-grammar", "Constrain structured replies (XGrammar)", "noflag", "on when available",
+            "Let clients request JSON objects, schema-constrained replies and supported tool calls. Requires "
+            "a usable vocabulary in the model. Without it, the server can prompt for JSON and check the result "
+            "afterward. STRATA_POLY_GRAMMAR=0 disables constraints even when checked.", advanced=True),
+    Setting("cfg:trace_events", "Trace engine activity", "cbool", lambda ctx: ctx.get("STRATA_TRACE_EVENTS", "off"),
+            "Show timing events in the server monitor for troubleshooting. On Linux this also lets other "
+            "processes with debugging permission attach to the engine.", advanced=True),
     Setting("cfg:port", "Port", "int", "8080",
             "Where the server listens: apps connect to http://127.0.0.1:PORT/v1. Change it only if another program "
             "uses the port, and then change the address in your chat apps too."),
@@ -471,7 +508,8 @@ section(
             "On Mac, turn off expert deferral too. NVIDIA testing is still pending.", advanced=True, models=INKLING),
     Setting("--batch-mtp", "Draft parallel replies", "choice", "off",
             "With parallel requests and a draft layer, guess ahead for each reply. Auto checks how often experts "
-            "are already in VRAM. PolyStrata’s Qwen4 guide uses on to draft across concurrent MTP requests.",
+            "are already in VRAM. On recent CUDA engines Qwen4 can use DFlash2 across requests on one GPU "
+            "without BasinKV. Choosing on forces MTP instead.",
             "Try auto for concurrent requests on one GPU. Leave off for a single chat.",
             choices=("off", "on", "auto"), models=QWEN35 + QWEN4),
     Setting("--batch-mtp-cap", "Parallel draft limit", "int", "0 = automatic",

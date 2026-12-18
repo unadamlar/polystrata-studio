@@ -2,6 +2,7 @@
 """PolyStrata manager: start and stop models, edit every setting with explanations, update PolyStrata."""
 import functools
 import json
+import mmap
 import os
 import re
 import shlex
@@ -378,8 +379,24 @@ def run_engine_help(c):
 def engine_flags(c_json, mtime):
     """The flags the installed engine's --help names (None if it didn't run): settings it lacks are hidden.
     Cached per engine file and its modification time."""
-    flags = frozenset(re.findall(r"--[a-z0-9][a-z0-9-]*|nvfp4|int8k", run_engine_help(json.loads(c_json))))
-    return flags if "--model" in flags else None      # its usage text (exit code 2), not an error
+    c = json.loads(c_json)
+    help_text = run_engine_help(c)
+    flags = set(re.findall(r"--[a-z0-9][a-z0-9-]*|nvfp4|int8k", help_text))
+    if "q8_0" in help_text.partition("--checkpoint-dtype")[2].partition("--")[0]:
+        flags.add("checkpoint-q8")
+    if "1/16 of RAM" in help_text.partition("--conversation-cache-min-free-mib")[2].partition("--")[0]:
+        flags.add("scaled-free-ram")
+    if sys.platform != "darwin" and not re.search(r"--basinkv-pool-mib .*CUDA", help_text):
+        flags.discard("--basinkv-pool-mib")
+    # Like the server, check the binary for the undocumented trace switch.
+    if "--model" in flags and mtime is not None:
+        try:
+            with open(c["exe"], "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                if data.find(b"--trace-events") >= 0:
+                    flags.add("--trace-events")
+        except (OSError, ValueError):
+            pass
+    return frozenset(flags) if "--model" in flags else None
 
 
 @functools.cache
@@ -416,6 +433,12 @@ def context(c):
                    if q.info["name"] == engine and q.info["memory_info"])
         ctx["ram_free_mib"] = (psutil.virtual_memory().available + held) >> 20
     if c and poly(c):
+        env = {**os.environ, **(c.get("env") or {})}
+        ctx["max_vram"] = str(env.get("STRATA_MAX_VRAM_MIB") or "")
+        if sys.platform == "darwin":
+            ctx["ram_mib"] = psutil.virtual_memory().total >> 20
+        for key in ("STRATA_RADIX_PREFIX", "STRATA_TRACE_EVENTS"):
+            ctx[key] = "on" if str(env.get(key)).strip().lower() in ("1", "on", "yes", "true") else "off"
         if c.get("backend") in ("hip", "sycl"):
             ctx["sm"] = None
         if ctx.get("arch") in INKLING and (ctx["sm"] or sys.platform == "darwin"):
@@ -525,9 +548,11 @@ def vision_section(c, encoder, t):
 
 
 NEW_SERVER_KEYS = {"cfg:script_filter", "cfg:thinking_max_codeblocks", "cfg:max_active_decode",
+                   "cfg:answer_room", "cfg:trace_events",
                    "cfg:decode_quantum", "cfg:degenerate_loop_guard", "cfg:reasoning_loop_recovery", "cfg:preserve_thinking"}
 BARE_VALUES = {"--batch-mtp": "on", "--kv-block-cache": "4096"}
 FLAG_ALIASES = {"--slots": "--batch", "--kv-sparse": "--basinkv", "--dflash2": "--draft-model"}
+PAIRED_FLAGS = {"--loop-bf16", "--radix-prefix", "--stage-fit", "--moe-agg"} & ALL.keys()
 SAMPLING_ALIASES = {"repetition_penalty": "repeat_penalty", "penalty_last_n": "repeat_last_n"}
 BASIN_KEYS = {"--basinkv-resident", "--basinkv-cap", "--basinkv-index", "--basinkv-kv-quant", "--basinkv-alpha", "--basinkv-beta"}
 # The server also accepts these engine options as top-level configuration.
@@ -542,10 +567,17 @@ def parse_args(args, known=True):
     setup, vals, other = [], {}, []
     for chunk in groups(args):
         key = FLAG_ALIASES.get(chunk[0], chunk[0]) if known else chunk[0]
-        if known and key in ("--loop-bf16", "--no-loop-bf16"):
-            vals["--loop-bf16"] = "on" if key == "--loop-bf16" else "off"
+        positive = key.replace("--no-", "--", 1)
+        if known and positive in PAIRED_FLAGS:
+            vals[positive] = "on" if key == positive else "off"
             continue
-        if known and key.startswith("--batch-mtp="):
+        if known and key == "--basinkv-paged":
+            vals["--basinkv-pool-mib"] = "auto"
+            continue
+        if known and key == "--trace-events":
+            vals["cfg:trace_events"] = "on"
+            continue
+        if known and key.startswith(("--batch-mtp=", "--pin-dir=", "--shared-prefix-mib=", "--shared-prefix-dir=")):
             key, mode = key.split("=", 1)
             chunk = [key, mode]
         if key in SETUP_FLAGS:
@@ -564,6 +596,10 @@ def parse_args(args, known=True):
 
 def stored_value(cfg, key, vals):
     """A setting's value as the row shows it: None (default), True (a flag), or text."""
+    if key == "--radix-prefix" and poly(cfg) and isinstance(cfg.get("radix_prefix"), bool):
+        return "on" if cfg["radix_prefix"] else "off"
+    if key == "cfg:trace_events" and key in vals:
+        return vals[key]
     if key == INKLING_BELL:
         value = (cfg.get("env") or {}).get(key[4:])
         return None if value is None else "on" if str(value) == "1" else "off"
@@ -579,6 +615,10 @@ def stored_value(cfg, key, vals):
         if key == "--batch" and key not in vals and poly(cfg):
             parallel = cfg.get("parallel")
             return str(parallel) if isinstance(parallel, int) and parallel > 1 else None
+        if key == "--pin-dir" and poly(cfg):
+            return cfg.get("pin_dir") or vals.get(key)
+        if key == "--shared-prefix-dir" and poly(cfg) and "shared_prefix_dir" in cfg:
+            return cfg["shared_prefix_dir"] or None
         name = CONFIG_ALIASES.get(key)
         if name and cfg.get(name) is not None and poly(cfg):
             override = key.startswith("--shared-prefix-") or key == "--conversation-cache-dir" or (
@@ -626,6 +666,14 @@ def typed(setting, text):
 
 
 def validate_settings(v, arch=None):
+    pool = v.get("--basinkv-pool-mib", "off")
+    if pool not in ("off", "none", "auto") and not re.fullmatch(r"[0-9]{1,12}", pool):
+        raise ValueError("Set shared BasinKV memory to auto, off or a whole number of MiB.")
+    if pool == "auto" or (pool.isdecimal() and int(pool)):
+        if "--basinkv" not in v or (arch and arch not in ALL["--basinkv-pool-mib"].models):
+            raise ValueError("Shared BasinKV memory requires BasinKV on a supported model.")
+    if "--max-vram-mib" in v and not re.fullmatch(r"[0-9]+", v["--max-vram-mib"]):
+        raise ValueError("Use a non-negative whole number of MiB for the model VRAM limit.")
     if int(v.get("--max-context", 8192)) < 16:
         raise ValueError("Context length must be at least 16 tokens.")
     if not 0 < float(v.get("sampling:top_p", 1)) <= 1:
@@ -683,6 +731,7 @@ def validate_settings(v, arch=None):
                            ("--batch-mtp-max-seqs", 1, 16), ("--batch-mtp-min-hit", 0, 1),
                            ("--draft-cache-boost", 1, 16), ("--prefill-cache-bias", 0, 16),
                            ("--park-checkpoints", 2, 64), ("--prefill-cache-bias-max", 32, 1048576),
+                           ("--max-vram-mib", 0, 2147483647), ("--radix-fork-min", 1, 16777216),
                            ("cfg:decode_quantum", 8, 4096)):
         if key in v and not low <= float(v[key]) <= high:
             zero = key in ("--park-checkpoints", "--prefill-cache-bias-max", "cfg:decode_quantum")
@@ -946,10 +995,14 @@ class Row(QFrame):
             self.fits = False
         if s.key == "--hc-fp8" and (ctx.get("sm") or 0) < 8.9:
             self.fits = False
+        if s.key == "--basinkv-pool-mib" and sys.platform != "darwin" and not ctx.get("sm"):
+            self.fits = False
         if s.key == INKLING_BELL:
             self.fits = self.fits and ctx.get("inkling_bell", False)
         if s.key in NEW_SERVER_KEYS:
             self.fits = s.key in ctx.get("server_keys", ())
+        if s.key == "cfg:trace_events" and "--trace-events" not in (known or ()):
+            self.fits = False
         d = self.t["default"]
         if s.kind in ("choice", "cbool"):     # refilled: a value set() added for the last model must not linger
             self.w.blockSignals(True)
@@ -1843,8 +1896,21 @@ class Manager(QWidget):
         suggest("--kv-block-cache", cache_tip)
         suggest("--kv-block-stage-above", ("Reset the prompt threshold when the block cache is off.", "default")
                 if not blocks else None)
+        radix = rows["--radix-prefix"]
+        if radix.fits and (radix.get() or radix.t["default"]) == "on" and rows["--prompt-cache"].get() == "0":
+            suggest("--prompt-cache", ("Enable checkpoints to reuse branching prompts.", "default"))
+        else:
+            suggest("--prompt-cache")
         disabled = rows["--no-draft"].get() or rows["--window"].get() == "1" or (
             rows["--batch-mtp"].get() not in (None, "off") and not rows["--batch-mtp-max-seqs"].fits)
+        drafter = rows["--draft-model"].get()
+        if drafter and disabled:
+            suggest("--draft-model", ("The engine ignores this drafter while drafting is disabled.", ""))
+        elif self.arch in QWEN4 and drafter and not drafter.lower().endswith(".gguf"):
+            suggest("--draft-model", ("If few DFlash2 guesses are accepted, clear this path to try embedded MTP.", ""),
+                    "PolyStrata")
+        else:
+            suggest("--draft-model")
         screen = rows["--draft-screen"].get()
         vocab = rows["--draft-vocab"].get()
         suggest("--draft-vocab-file", ("", "") if disabled or vocab or screen or not rows["--draft-head-q4"].fits else None)
@@ -1911,9 +1977,17 @@ class Manager(QWidget):
                         else:
                             c.setdefault("env", {})[key[4:]] = "1" if v == "on" else "0"
                     continue
-                if key == "--loop-bf16":
-                    if v is not None:
-                        args.append(key if v == "on" else "--no-loop-bf16")
+                if key in PAIRED_FLAGS:
+                    if key == "--radix-prefix" and poly(c) and "radix_prefix" in c:
+                        if v is None:
+                            c.pop("radix_prefix")
+                        else:
+                            c["radix_prefix"] = v == "on"
+                    elif v is not None:
+                        args.append(key if v == "on" else "--no-" + key[2:])
+                    continue
+                if key == "cfg:trace_events" and key in flags and v == "on":
+                    args.append("--trace-events")
                     continue
                 if key == "--no-draft" and poly(c):
                     if v == self.loaded[0][key]:

@@ -15,15 +15,19 @@ An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/Pol
 
 ![Uncensored models from Hugging Face](screenshots/uncensored.png)
 
+The screenshots show Studio running with copies of three local model configurations and live catalog data. The test checkout has no upstream branch for update checks.
+
 ## What it does
 
 - **Install PolyStrata.** With no PolyStrata on the machine, the app offers to install it. It clones the repository into a folder you pick, then runs PolyStrata's own setup check, which also prepares its Python environment. If git or Python's venv module is missing, the app shows the command that installs it on your distro.
 - **Download models.** Lists every model PolyStrata's setup offers, with:
   - its download size and the RAM it wants;
   - whether it fits this machine;
-  - setup's recommendation for this machine.
+  - setup's recommendation for this machine. Choose “Why this model?” to see how it was picked alongside the size table.
 
-  The model you pick is installed by PolyStrata's own setup, with a live progress bar. Stopping a download is safe: starting it again continues where it stopped. "Use model files I already have" adds a `.gguf` you already have, with no download.
+  Sizes are ordered by download size. Switching pages keeps the selected model, size and context. If a search hides the selected model, pick a visible result to enable installation again.
+
+  The model you pick is installed by PolyStrata's own setup, with a live progress bar. Stopping a download is safe: starting it again continues where it stopped. “Import GGUF” adds a local `.gguf` file without downloading it again.
 
   **Download options** also lists the other complete GGUF variants in the linked Hugging Face repositories. Split files appear as one download. Custom variants have estimated RAM needs and may not run with PolyStrata. Use **Check with PolyStrata** before downloading one.
 
@@ -33,8 +37,8 @@ An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/Pol
   - the download is checked against the checksums Hugging Face lists, and continues where it stopped if interrupted;
   - the files go to `community/<owner>--<repo>/` in the model folder, and PolyStrata's setup installs them with `--custom-gguf`.
 - **My models.** Drag a model to reorder it within its family. Drag it past another family to move the group. Studio remembers the order. Configurations that use the same model files share one row. Choose the configuration below the list to edit or start it. Removing one configuration leaves the others intact.
-- **Run models.** Start, stop and switch models. Models run as a systemd user service (`systemctl --user status polystrata`), or as a background process where there is no systemd (and on Windows) that keeps running when the app closes. The app also sees a server that was started outside it, and shows which model is loaded and whether it is busy. The server log is underneath.
-- **Settings.** Each setting is explained, with its default and a recommendation where there is one, and is highlighted when changed. There is a search box, plus filters for advanced settings (internal tuning, sub-settings and troubleshooting switches) and changed settings. Defaults that depend on the machine (CPU threads, VRAM left free, the context the model file allows) are worked out for the machine and the selected model. Settings that only some models have show only for those models, and only the conversation memory formats the selected model and graphics card take are offered.
+- **Run models.** Start, stop and switch models. Models run as a systemd user service (`systemctl --user status polystrata`), or as a background process where there is no systemd (and on Windows) that keeps running when the app closes. The app also sees a server that was started outside it, and shows which model is loaded and whether it is busy. Click a log tab under the model details to open it. The arrow collapses the logs.
+- **Settings.** Each setting is explained, with its default and a recommendation where there is one, and is highlighted when changed. Ctrl+F finds settings even in collapsed sections. Clearing the search restores the sections you had open. Advanced shows internal tuning, sub-settings and troubleshooting switches. Changed shows values that differ from defaults, including saved values. The sidebar marks unsaved edits. Ctrl+S saves only on My models. Defaults that depend on the machine (CPU threads, VRAM left free, the context the model file allows) are worked out for the machine and the selected model. Settings that only some models have show only for those models, and only the conversation memory formats the selected model and graphics card take are offered.
 - **Recommendations.** Studio labels its own suggestions separately from PolyStrata guidance and Qwen4 model-card values. Studio shows the last setup values for context length, conversation memory format and small-card settings when recorded. “Not recommended” lists differences from specific suggested values. Setup history and conditional tips do not count as differences.
 - **Drafting and caching.** On supported engines, enable Leviathan to draft replies above temperature zero or use automatic drafting for parallel requests. For long chats, Qwen4 can keep a block cache on the GPU. Shared prompts and parked chats can persist on disk. Use private folders because these files contain conversation data.
 - **Save chat cache to disk.** Choose a private background chat cache folder under Reusing earlier prompts, then save and restart. On supported engines, the sidebar button saves eligible completed chats for the running model and reports how many it skipped. It also works with a configured overflow folder. The files contain conversation data and let the engine reuse earlier work. They are not readable chat transcripts.
@@ -42,7 +46,7 @@ An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/Pol
 - **Restart to apply.** PolyStrata reads a model's settings when it starts. While that model is running, a bar above its settings says when the settings on screen, or saved since it started, aren't in use yet, with a button that saves and restarts it.
 - **Presets.** The Presets button saves the settings you changed to a JSON file (in `~/.config/polystrata/presets/` by default), and loads one: it puts a preset's settings on screen for the selected model, every other setting back to its default, ready to save. Settings the model doesn't have, and values that don't fit, are left out, and the app says which. The API key and extra model names are never put in a preset. The files are plain JSON, so you can edit or share them.
 - **Model info.** Name, architecture, size, experts, layers, quantization, the file's suggested sampling settings and its licence, read from the GGUF file.
-- **Reading pictures.** For models that can read pictures, a "Reads pictures" switch above the settings turns it on or off. The first time, it downloads the picture encoder and compiles the picture reader; after that, turning pictures on is instant for every model of that kind, fine-tunes such as uncensored versions included.
+- **Reading pictures.** For models that can read pictures, the “Reads pictures” switch under model details turns it on or off. The first time, it downloads the picture encoder and compiles the picture reader; after that, turning pictures on is instant for every model of that kind, fine-tunes such as uncensored versions included.
 - **Moved model files.** If a model's files are no longer where its settings say, the app searches the home folder and mounted drives and points the settings at the new place.
 - **Updates.** Checks GitHub every hour for new changes to PolyStrata and to this app, shows how many are waiting on the update button, and when it last checked. The update button updates both, then offers to restart the app if it changed.
 
@@ -104,7 +108,7 @@ Studio reads engine flags and server settings from the model’s run config. It 
 | `benchmark.py` | prompt sizing, speed measurements and benchmark results |
 | `schema.py` | every setting: its flag, explanation, default and recommendation |
 | `installer.py` | the install screen and the Download models page |
-| `look.py` | the theme, and list rows drawn as cards |
+| `look.py` | the shared theme, icons, artwork and model lists |
 | `install.sh` | adds the app to the app menu |
 
 For testing, `POLYSTRATA_UNIT` changes the systemd unit name the app uses (default `polystrata`). Set it so that tests never stop a model you are using.

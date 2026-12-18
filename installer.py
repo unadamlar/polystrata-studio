@@ -1001,6 +1001,7 @@ class Discover(QWidget):
     def __init__(self, host):
         super().__init__()
         self.host, self.cat, self.community, self.target = host, None, None, None
+        self.reading = self.reread = False              # the catalog is being read in the background / changed meanwhile
         self.runs = {}                                  # key -> SetupRun, shown in the downloads list
         self.background = Background()
         self.pc = QLabel(objectName="muted", wordWrap=True)
@@ -1231,8 +1232,8 @@ class Discover(QWidget):
                                                  sum(heights[:2]) + gap))
 
     def load(self, refresh=False):
-        """Reads the catalog (half a second: setup's tables and the machine check) and fills the page; the uncensored list
-        comes from Hugging Face in the background."""
+        """Reads the catalog in the background (setup's tables and the machine check) and fills the page; the uncensored
+        list comes from Hugging Face the same way."""
         menu = self.reuse.menu()
         menu.clear()
         for path in self.host.shared_models():
@@ -1243,18 +1244,29 @@ class Discover(QWidget):
         first = self.cat is None
         if not first and not refresh and not retry and self.error.isHidden():
             return self.update_where()
+        if self.reading:
+            self.reread = self.reread or refresh
+            return
+        self.reading = True
+        if first:
+            self.pc.setText("Reading PolyStrata's model list…")
         previous = self.selected()
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            self.cat = catalog(self.host.root(), self.host.installed_files())
-            self.error.hide()
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
+        root, files = self.host.root(), self.host.installed_files()
+        self.background.run(lambda: catalog(root, files), lambda r: self.loaded(r, previous, retry, first))
+
+    def loaded(self, result, previous, retry, first):
+        self.reading = False
+        if self.reread:
+            self.reread = False
+            return self.load(refresh=True)
+        if isinstance(result, Exception):
             self.rec_btn.hide()
-            self.error.setText(f"Couldn't read PolyStrata's model list: {e}")
+            self.pc.clear()
+            self.error.setText(f"Couldn't read PolyStrata's model list: {result}")
             self.error.show()
             return
-        finally:
-            QApplication.restoreOverrideCursor()
+        self.cat = result
+        self.error.hide()
         pc = self.cat.get("this_pc") or {}
         gpus = ", ".join(f"{g['name']} {g['vram_gb']:.0f} GB" for g in pc.get("gpus", []) if g.get("usable")) or "no usable graphics card"
         self.pc.setText(f"{gpus} · {pc.get('ram_gb', ram_gb()):.0f} GB RAM")

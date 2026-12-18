@@ -1342,7 +1342,7 @@ class Manager(QWidget):
         self.open_folder_btn = QPushButton(icon("folder"), " Show in folder", objectName="small")
         self.open_folder_btn.clicked.connect(self.open_model_folder)
         model_head = QHBoxLayout()
-        model_head.addWidget(QLabel("MODEL DETAILS", objectName="caption"), 1)
+        model_head.addWidget(QLabel("Model details", objectName="caption"), 1)
         model_head.addWidget(self.open_folder_btn)
         self.info_scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
         self.info_scroll.setWidget(self.model_info)
@@ -1427,7 +1427,7 @@ class Manager(QWidget):
         extra = QVBoxLayout(self.extra_flags)
         extra.setContentsMargins(0, 8, 0, 0)
         body.addWidget(self.extra_flags)
-        self.other_caption = QLabel("OTHER ENGINE FLAGS", objectName="caption")
+        self.other_caption = QLabel("Other engine flags", objectName="caption")
         engine_help = QPushButton("The engine's own list of flags", objectName="small")
         engine_help.clicked.connect(self.engine_help)
         cap = QHBoxLayout()
@@ -1614,7 +1614,7 @@ class Manager(QWidget):
             self.models.add_family(family, items)
         self.models.blockSignals(False)
         self.cur = self.loaded = None
-        self.installed.setText("INSTALLED")
+        self.installed.setText("Installed")
         self.profile.hide()
         self.model_info.setVisible(bool(self.cfgs))
         if not self.cfgs:
@@ -1702,7 +1702,7 @@ class Manager(QWidget):
             r.set(stored_value(c, key, vals))
         self.other.setPlainText(flag_lines(other))
         self.other.setFixedHeight(min(320, 24 + 17 * max(2, len(flag_lines(other).splitlines()))))
-        self.other_caption.setText("OTHER ENGINE FLAGS" if poly(c) else "ENGINE FLAGS")
+        self.other_caption.setText("Other engine flags" if poly(c) else "Engine flags")
         self.other_note.setText("" if poly(c) else
                                 f"This model runs on {Path(str(c.get('exe'))).name}, not strata-poly, so its engine "
                                 "flags are edited here as text. The settings above are the server's and apply to it.")

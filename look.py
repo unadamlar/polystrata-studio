@@ -85,7 +85,7 @@ QMenu { border: 1px solid #444649; padding: 4px; }
 QMenu::item { padding: 7px 14px; }
 QMenu::item:selected { background: #3a3d3f; }
 QLabel#brand { font-size: 13pt; font-weight: 700; }
-QLabel#caption { color: #a4a7a9; font-size: 8pt; font-weight: 650; letter-spacing: 1px; }
+QLabel#caption { color: #a4a7a9; font-size: 9pt; font-weight: 650; }
 QLabel#title { font-size: 17pt; font-weight: 650; color: #faf8f2; }
 QLabel#muted, QLabel#help, QLabel#flag, QLabel#file { color: #aeb1b2; }
 QLabel#flag, QLabel#file, QLabel#meter { font-family: "MONO"; font-size: 8.5pt; }

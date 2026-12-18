@@ -832,7 +832,7 @@ class Welcome(QDialog):
         lay = QVBoxLayout(box)
         lay.setContentsMargins(24, 24, 24, 24)
         lay.setSpacing(10)
-        for w in (title, intro, pc, self.problems, QLabel("INSTALL TO", objectName="caption")):
+        for w in (title, intro, pc, self.problems, QLabel("Install to", objectName="caption")):
             lay.addWidget(w)
         lay.addLayout(row)
         lay.addWidget(self.space)
@@ -1054,7 +1054,7 @@ class Discover(QWidget):
         self.warning = QLabel(wordWrap=True, objectName="muted", textFormat=Qt.TextFormat.PlainText)
         self.readme = Readme()
         self.repo = None
-        self.options_label = QLabel("DOWNLOAD OPTIONS", objectName="caption")
+        self.options_label = QLabel("Download options", objectName="caption")
         self.options_label.setContentsMargins(0, 6, 0, 0)
         self.readme_label = QLabel("README", objectName="caption")
         self.readme_label.setContentsMargins(0, 14, 0, 0)
@@ -1224,7 +1224,7 @@ class Discover(QWidget):
         self.downloads_box.setVisible(bool(runs))
         if not runs:
             return
-        self.downloads_label.setText(f"DOWNLOADS ({len(runs)})")
+        self.downloads_label.setText(f"Downloads ({len(runs)})")
         gap = self.downloads_lay.spacing()
         heights = [max(run.sizeHint().height(), 44) for run in runs]
         self.downloads_scroll.setFixedHeight(min(sum(heights) + gap * (len(heights) - 1),

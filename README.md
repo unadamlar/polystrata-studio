@@ -59,13 +59,17 @@ The screenshots show Studio running with copies of three local model configurati
 
 Open **Benchmarks** and pick an installed model from the dropdown. Choose **Short** (about 512 prompt tokens), **Long** (about 8,192), or **Both**. Adjust the visible prompt sizes, output limit and runs if needed.
 
-Optionally enter a benchmark name and a short note. To change either later, select the benchmark and click **Edit name and note…**. Expand a context and select a run to annotate just that repetition. Names and notes stay in Studio for the session and appear in **Copy results**.
+Optionally enter a benchmark name and a short note. To change either later, select the benchmark and click **Edit name and note…**. Expand a context and select a run to annotate just that repetition.
 
 Click **Start and benchmark** to load the model and run the test. If a different model is running, **Switch and benchmark** stops it first. If your model is ready, click **Run benchmark**. The model stays loaded after the test. Leave other chats idle for comparable results.
 
 Studio warms up once, then runs each selected size three times by default. Each prompt asks for a report from field notes and starts with a fresh project ID to avoid reusing the previous prompt. The model's context setting stays unchanged.
 
-**Prefill** and **Generation** are the engine’s rates in tokens per second. **Overall** divides newly read prompt tokens plus output tokens by the full request time. **Total** includes all prompt and output tokens, including any cached input. Expand a summary to see the individual runs behind each median. **Copy results** copies this session’s results before you close Studio.
+**Prefill** and **Generation** are the engine’s rates in tokens per second. **Overall** divides newly read prompt tokens plus output tokens by the full request time. **Total** includes all prompt and output tokens, including any cached input. Expand a summary to see the individual runs behind each median.
+
+Studio saves each completed run and every name or note edit locally, even if you cancel the remaining runs. History reopens newest first. **Copy results** copies the full history, including names and notes. On Linux the files are in `$XDG_DATA_HOME/polystrata-studio/benchmarks/` (normally `~/.local/share/polystrata-studio/benchmarks/`).
+
+Select any row in a benchmark and click **Delete benchmark…**. Confirming permanently removes that benchmark, including all its runs and notes. Finish or cancel an active benchmark before deleting it.
 
 ## Install
 

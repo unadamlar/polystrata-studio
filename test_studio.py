@@ -25,9 +25,17 @@ os.environ.update(POLYSTRATA_UNIT="polystrata-test", POLYSTRATA_DIR=str(ROOT), X
                   XDG_CACHE_HOME=str(SANDBOX / "cache"), QT_QPA_PLATFORM="offscreen")
 sys.path.insert(0, str(HERE))
 
-from PyQt6.QtCore import Qt  # noqa: E402
-from PyQt6.QtGui import QContextMenuEvent  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QListWidgetItem, QMenu, QMessageBox  # noqa: E402
+from PyQt6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PyQt6.QtGui import QContextMenuEvent, QWheelEvent  # noqa: E402
+from PyQt6.QtTest import QTest  # noqa: E402
+from PyQt6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QDialog,
+    QLineEdit,
+    QListWidgetItem,
+    QMenu,
+    QMessageBox,
+)
 
 app = QApplication.instance() or QApplication([])
 import installer as I  # noqa: E402
@@ -48,7 +56,8 @@ class StudioTest(unittest.TestCase):
             if cmd[0] == "systemd-run" or cmd[:3] == ["systemctl", "--user", "reset-failed"]:
                 return subprocess.CompletedProcess(cmd, 0, "", "")
             return real_run(cmd, *a, **k)
-        for p in (mock.patch.object(M.subprocess, "run", run),
+        for p in (mock.patch("benchmark.HISTORY", SANDBOX / self._testMethodName),
+                  mock.patch.object(M.subprocess, "run", run),
                   mock.patch.object(QMessageBox, "question", lambda *a, **k: self.answers.pop(0) if self.answers else Yes),
                   mock.patch.object(QMessageBox, "warning", lambda *a, **k: None),
                   mock.patch.object(M, "count_updates", lambda d: 0)):        # no git fetch from GitHub
@@ -65,6 +74,61 @@ class StudioTest(unittest.TestCase):
     def running(self):
         self.w.poll = lambda: None                      # keep the server state set here
         self.w.srv = {"source": "app", "loaded": self.w.selected()[0], "label": "test"}
+
+    def record_benchmark(self, name):
+        self.running()
+        self.w.srv.update(since=1, port=19999, health={"model": "test"})
+        page = self.w.benchmarks
+        page.run_name.setText(name)
+        page.note.setText("Cold start")
+        page.post = mock.Mock()
+        page.begin()
+        page.next_context()
+        page.record({"usage": {"prompt_tokens": 512, "completion_tokens": 128},
+                     "timings": {"cache_n": 0, "prompt_per_second": 100, "predicted_per_second": 10}}, 18)
+        return page
+
+    def test_benchmark_history_keeps_completed_runs_and_edits(self):
+        self.record_benchmark("Baseline")
+
+        def annotate(dialog):
+            name, note = dialog.findChildren(QLineEdit)
+            name.setText("First")
+            note.setText("Fans off")
+            return QDialog.DialogCode.Accepted
+
+        reopened = M.Benchmarks(self.w)
+        reopened.results.setCurrentItem(reopened.results.currentItem().child(0).child(0))
+        with mock.patch.object(QDialog, "exec", annotate):
+            reopened.edit_result()
+        restored = M.Benchmarks(self.w)
+        restored.copy.click()
+        text = app.clipboard().text()
+        self.assertIn("Baseline  ·  test", text)
+        self.assertIn("Cold start", text)
+        self.assertIn("Short · 512 (1)\t100.0\t10.0", text)
+        self.assertIn("Run 1  ·  First  ·  Fans off\t100.0\t10.0", text)
+
+    def test_delete_only_the_confirmed_benchmark(self):
+        page = self.record_benchmark("Remove")
+        self.assertFalse(page.delete.isEnabled())
+        page.finish("Cancelled")
+        self.assertTrue(page.delete.isEnabled())
+        self.record_benchmark("Keep")
+        old = page.results.topLevelItem(1)
+        page.results.setCurrentItem(old.child(0).child(0))
+        self.answers[:] = [No, Yes]
+        page.delete.click()
+        self.assertEqual(M.Benchmarks(self.w).results.topLevelItemCount(), 2)
+        page.delete.click()
+        self.assertEqual(page.results.topLevelItemCount(), 1)
+        self.assertFalse(page.delete.isEnabled())
+        restored = M.Benchmarks(self.w)
+        self.assertEqual(restored.results.topLevelItemCount(), 1)
+        self.assertIn("Keep", restored.results.currentItem().text(0))
+        restored.delete.click()
+        self.assertFalse(any(b.isEnabled() for b in (restored.delete, restored.edit, restored.copy)))
+        self.assertEqual(M.Benchmarks(self.w).results.topLevelItemCount(), 0)
 
     def test_edit_during_setup_run_survives_and_saves_after(self):
         self.assertTrue(self.w.before_setup())

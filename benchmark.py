@@ -4,9 +4,10 @@ import math
 import random
 import secrets
 import time
+from pathlib import Path
 from statistics import median
 
-from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtCore import QIODevice, QSaveFile, QStandardPaths, Qt, QUrl
 from PyQt6.QtGui import QColor
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import (
@@ -21,6 +22,7 @@ from PyQt6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QSpinBox,
@@ -33,6 +35,7 @@ from PyQt6.QtWidgets import (
 from look import GREEN
 
 HEADERS = ["Context", "Prefill\ntok/s", "Generation\ntok/s", "Overall\ntok/s", "Prompt", "Cached", "Output", "Total", "Time"]
+HISTORY = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)) / "polystrata-studio" / "benchmarks"
 
 
 def prompt(records):
@@ -70,6 +73,7 @@ class Benchmarks(QWidget):
         self.network = QNetworkAccessManager(self)
         self.reply = None
         self.waiting = None
+        self.group = None
         self.picked = None
         self.message = ""
         layout = QVBoxLayout(self)
@@ -158,11 +162,17 @@ class Benchmarks(QWidget):
         self.edit = QPushButton("Edit name and note…", objectName="small", enabled=False)
         self.edit.clicked.connect(self.edit_result)
         heading.addWidget(self.edit)
+        self.delete = QPushButton("Delete benchmark…", objectName="small", enabled=False)
+        self.delete.clicked.connect(self.delete_result)
+        heading.addWidget(self.delete)
         self.copy = QPushButton("Copy results", objectName="small", enabled=False)
         self.copy.clicked.connect(self.copy_results)
         heading.addWidget(self.copy)
         layout.addLayout(heading)
+        self.history_error = QLabel(objectName="problemtext", wordWrap=True, visible=False, textFormat=Qt.TextFormat.PlainText)
+        layout.addWidget(self.history_error)
         self.results = QTreeWidget(indentation=14)
+        self.results.itemSelectionChanged.connect(self.update_result_actions)
         self.results.setHeaderLabels(HEADERS)
         header = self.results.header()
         header.setStretchLastSection(False)
@@ -177,6 +187,28 @@ class Benchmarks(QWidget):
                                 "Prefill and generation use engine timings. Overall counts uncached prompt and output "
                                 "tokens per second over the full request. Total includes cached tokens.",
                                 objectName="muted", wordWrap=True))
+        self.load_history()
+
+    def load_history(self):
+        for path in sorted(HISTORY.glob("*.json")):
+            try:
+                self.add_group(path, json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                self.history_error.setText(f"Couldn’t read benchmark history from {path}.")
+                self.history_error.show()
+        if self.results.topLevelItemCount():
+            self.results.setCurrentItem(self.results.topLevelItem(0))
+
+    def save_group(self, group):
+        try:
+            HISTORY.mkdir(parents=True, exist_ok=True)
+            data = json.dumps(group.entry, ensure_ascii=False, indent=2).encode()
+            file = QSaveFile(str(group.path))
+            if not file.open(QIODevice.OpenModeFlag.WriteOnly) or file.write(data) != len(data) or not file.commit():
+                raise OSError(file.errorString())
+        except OSError as e:
+            self.history_error.setText(f"Couldn’t save this benchmark. Use Copy results before closing Studio. {e}")
+            self.history_error.show()
 
     def active(self):
         return self.waiting is not None or self.reply is not None
@@ -312,7 +344,6 @@ class Benchmarks(QWidget):
         self.details.setText(f"{limit:,} token window" if limit else "")
         self.identity = (self.server["since"], self.server["port"], health["model"])
         self.pending = self.selected()
-        self.group = None
         self.step = "Warming up…"
         self.chat("Describe how a river forms.", 8, self.next_context)
 
@@ -327,6 +358,8 @@ class Benchmarks(QWidget):
     def finish(self, message):
         self.waiting = None
         self.reply = None
+        self.group = None
+        self.update_result_actions()
         self.message = message
         self.setup.setEnabled(True)
         self.run.show()
@@ -407,29 +440,49 @@ class Benchmarks(QWidget):
     def record(self, data, elapsed):
         sample = measurement(data, elapsed)
         if self.group is None:
-            title = f"{self.model.currentText()}  ·  {time.strftime('%H:%M:%S')}  ·  up to {self.output.value()} output tokens"
-            self.group = QTreeWidgetItem([title])
-            self.results.insertTopLevelItem(0, self.group)
-            self.group.setFirstColumnSpanned(True)
-            self.label_result(self.group, self.run_name.text(), self.note.text())
+            title = f"{self.model.currentText()}  ·  {time.strftime('%Y-%m-%d %H:%M:%S')}  ·  up to {self.output.value()} output tokens"
+            self.group = self.add_group(HISTORY / f"{time.time_ns()}.json", {
+                "title": title, "name": self.run_name.text(), "note": self.note.text(), "contexts": []})
             self.run_name.clear()
             self.note.clear()
-            self.group.setExpanded(True)
             self.results.setCurrentItem(self.group)
             self.results.scrollToTop()
-            self.edit.setEnabled(True)
-            self.copy.setEnabled(True)
         if not self.samples:
             self.summary = QTreeWidgetItem(self.group)
-        self.samples.append(sample)
-        n = len(self.samples)
-        self.row(QTreeWidgetItem(self.summary), f"Run {n}", sample)
-        self.row(self.summary, f"{self.name} · {self.target:,} ({n})", [median(col) for col in zip(*self.samples)])
+            self.group.entry["contexts"].append({"label": f"{self.name} · {self.target:,}", "runs": self.samples})
+        self.samples.append({"values": sample, "name": "", "note": ""})
+        self.show_context(self.summary, self.group.entry["contexts"][-1])
+        self.save_group(self.group)
         self.progress.setValue(self.progress.value() + 1)
-        if n < self.runs.value():
+        if len(self.samples) < self.runs.value():
             self.run_sample()
         else:
             self.next_context()
+
+    def add_group(self, path, entry):
+        group = QTreeWidgetItem([entry["title"]])
+        group.path, group.entry = path, entry
+        self.label_result(group, entry["name"], entry["note"])
+        for context in entry["contexts"]:
+            self.show_context(QTreeWidgetItem(group), context)
+        self.results.insertTopLevelItem(0, group)
+        group.setFirstColumnSpanned(True)
+        group.setExpanded(True)
+        self.copy.setEnabled(True)
+        return group
+
+    def show_context(self, summary, context):
+        runs = context["runs"]
+        for run in runs[summary.childCount():]:
+            values = run["values"]
+            if len(values) != len(HEADERS) - 1 or not all(math.isfinite(v) for v in values):
+                raise ValueError("Invalid benchmark measurements")
+            item = QTreeWidgetItem(summary)
+            item.entry = run
+            self.row(item, f"Run {summary.childCount()}", values)
+            self.label_result(item, run["name"], run["note"])
+        columns = zip(*(run["values"] for run in runs))
+        self.row(summary, f"{context['label']} ({len(runs)})", [median(col) for col in columns])
 
     @staticmethod
     def row(item, name, values):
@@ -444,11 +497,43 @@ class Benchmarks(QWidget):
     def label_result(item, name, note):
         name, note = (" ".join(text.split()) for text in (name, note))
         item.original = getattr(item, "original", item.text(0))
-        item.name, item.note = name, note
+        item.entry.update(name=name, note=note)
         parts = (item.original, name) if item.parent() else (name, item.original)
         label = "  ·  ".join(part for part in parts if part)
         item.setText(0, label + (f"\n{note}" if note else ""))
         item.setToolTip(0, item.text(0))
+
+    def selected_group(self):
+        items = self.results.selectedItems()
+        item = items[0] if items else None
+        while item and item.parent():
+            item = item.parent()
+        return item
+
+    def update_result_actions(self):
+        group = self.selected_group()
+        self.edit.setEnabled(group is not None)
+        self.delete.setEnabled(group is not None and group is not self.group)
+
+    def delete_result(self):
+        group = self.selected_group()
+        if not group or group is self.group:
+            return
+        question = f"Delete this benchmark and all its runs and notes?\n\n{group.text(0)}"
+        buttons = QMessageBox.StandardButton
+        if QMessageBox.question(self, "Delete benchmark", question, buttons.Yes | buttons.No, buttons.No) != buttons.Yes:
+            return
+        try:
+            group.path.unlink(missing_ok=True)
+        except OSError as e:
+            QMessageBox.warning(self, "Delete benchmark", f"Couldn’t delete this benchmark. {e}")
+            return
+        index = self.results.indexOfTopLevelItem(group)
+        self.results.takeTopLevelItem(index)
+        count = self.results.topLevelItemCount()
+        self.copy.setEnabled(bool(count))
+        if count:
+            self.results.setCurrentItem(self.results.topLevelItem(min(index, count - 1)))
 
     def edit_result(self):
         item = self.results.currentItem()
@@ -462,8 +547,8 @@ class Benchmarks(QWidget):
         if item.parent():
             title = f"{item.parent().text(0)}  ·  {title}"
         form.addRow(QLabel(title, textFormat=Qt.TextFormat.PlainText, wordWrap=True))
-        name = QLineEdit(getattr(item, "name", ""), minimumWidth=340)
-        note = QLineEdit(getattr(item, "note", ""))
+        name = QLineEdit(item.entry["name"], minimumWidth=340)
+        note = QLineEdit(item.entry["note"])
         form.addRow("Name", name)
         form.addRow("Short note", note)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -472,6 +557,7 @@ class Benchmarks(QWidget):
         form.addRow(buttons)
         if dialog.exec():
             self.label_result(item, name.text(), note.text())
+            self.save_group(item.parent().parent() if item.parent() else item)
         dialog.deleteLater()
 
     def copy_results(self):

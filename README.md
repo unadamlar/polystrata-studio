@@ -57,6 +57,8 @@ The screenshots show Studio running with copies of three local model configurati
 
 Open **Benchmarks** and pick an installed model from the dropdown. Choose **Short** (about 512 prompt tokens), **Long** (about 8,192), or **Both**. Adjust the visible prompt sizes, output limit and runs if needed.
 
+Optionally enter a benchmark name and a short note. To change either later, select the benchmark and click **Edit name and note…**. Expand a context and select a run to annotate just that repetition. Names and notes stay in Studio for the session and appear in **Copy results**.
+
 Click **Start and benchmark** to load the model and run the test. If a different model is running, **Switch and benchmark** stops it first. If your model is ready, click **Run benchmark**. The model stays loaded after the test. Leave other chats idle for comparable results.
 
 Studio warms up once, then runs each selected size three times by default. Each prompt asks for a report from field notes and starts with a fresh project ID to avoid reusing the previous prompt. The model's context setting stays unchanged.

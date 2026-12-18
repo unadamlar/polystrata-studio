@@ -13,10 +13,14 @@ from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QProgressBar,
     QPushButton,
     QSpinBox,
@@ -123,6 +127,15 @@ class Benchmarks(QWidget):
             control.setAccessibleName(title)
             grid.addWidget(QLabel(title), 3, i)
             grid.addWidget(control, 4, i)
+        self.run_name, self.note = QLineEdit(), QLineEdit()
+        for col, title, field in ((0, "Benchmark name", self.run_name), (2, "Short note", self.note)):
+            field.setPlaceholderText("Optional")
+            field.setAccessibleName(title)
+            line = QHBoxLayout()
+            line.setSpacing(10)
+            line.addWidget(QLabel(title))
+            line.addWidget(field, 1)
+            grid.addLayout(line, 5, col, 1, 2)
         layout.addWidget(self.setup)
         self.run = QPushButton("Run benchmark", objectName="primary")
         self.run.clicked.connect(self.start)
@@ -142,11 +155,14 @@ class Benchmarks(QWidget):
         layout.addWidget(self.progress)
         heading = QHBoxLayout()
         heading.addWidget(QLabel("RESULTS", objectName="caption"), 1)
+        self.edit = QPushButton("Edit name and note…", objectName="small", enabled=False)
+        self.edit.clicked.connect(self.edit_result)
+        heading.addWidget(self.edit)
         self.copy = QPushButton("Copy results", objectName="small", enabled=False)
         self.copy.clicked.connect(self.copy_results)
         heading.addWidget(self.copy)
         layout.addLayout(heading)
-        self.results = QTreeWidget(indentation=14, uniformRowHeights=True)
+        self.results = QTreeWidget(indentation=14)
         self.results.setHeaderLabels(HEADERS)
         header = self.results.header()
         header.setStretchLastSection(False)
@@ -393,8 +409,13 @@ class Benchmarks(QWidget):
             self.group = QTreeWidgetItem([title])
             self.results.insertTopLevelItem(0, self.group)
             self.group.setFirstColumnSpanned(True)
+            self.label_result(self.group, self.run_name.text(), self.note.text())
+            self.run_name.clear()
+            self.note.clear()
             self.group.setExpanded(True)
+            self.results.setCurrentItem(self.group)
             self.results.scrollToTop()
+            self.edit.setEnabled(True)
             self.copy.setEnabled(True)
         if not self.samples:
             self.summary = QTreeWidgetItem(self.group)
@@ -417,13 +438,47 @@ class Benchmarks(QWidget):
             if i <= 3:
                 item.setForeground(i, QColor(GREEN))
 
+    @staticmethod
+    def label_result(item, name, note):
+        name, note = (" ".join(text.split()) for text in (name, note))
+        item.original = getattr(item, "original", item.text(0))
+        item.name, item.note = name, note
+        parts = (item.original, name) if item.parent() else (name, item.original)
+        label = "  ·  ".join(part for part in parts if part)
+        item.setText(0, label + (f"\n{note}" if note else ""))
+        item.setToolTip(0, item.text(0))
+
+    def edit_result(self):
+        item = self.results.currentItem()
+        if not item:
+            return
+        if item.parent() and not item.parent().parent():
+            item = item.parent()  # A context summary belongs to the whole benchmark.
+        dialog = QDialog(self, windowTitle="Edit run" if item.parent() else "Edit benchmark")
+        form = QFormLayout(dialog)
+        title = getattr(item, "original", item.text(0))
+        if item.parent():
+            title = f"{item.parent().text(0)}  ·  {title}"
+        form.addRow(QLabel(title, textFormat=Qt.TextFormat.PlainText, wordWrap=True))
+        name = QLineEdit(getattr(item, "name", ""), minimumWidth=340)
+        note = QLineEdit(getattr(item, "note", ""))
+        form.addRow("Name", name)
+        form.addRow("Short note", note)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec():
+            self.label_result(item, name.text(), note.text())
+        dialog.deleteLater()
+
     def copy_results(self):
         rows = ["\t".join(HEADERS).replace("\n", " ")]
         for i in range(self.results.topLevelItemCount()):
             group = self.results.topLevelItem(i)
-            rows.append(group.text(0))
+            rows.append(group.text(0).replace("\n", "  ·  "))
             for j in range(group.childCount()):
                 context = group.child(j)
                 for item in [context, *(context.child(k) for k in range(context.childCount()))]:
-                    rows.append("\t".join(item.text(c) for c in range(len(HEADERS))))
+                    rows.append("\t".join(item.text(c) for c in range(len(HEADERS))).replace("\n", "  ·  "))
         QApplication.clipboard().setText("\n".join(rows))

@@ -303,8 +303,13 @@ def repo_readme(repo):
     md = re.sub(r"<a\b[^>]*>\s*</a>", "", md, flags=re.I)
     md = re.sub(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', r"[\2](\1)", md, flags=re.I)
     md = re.sub(r"(?m)^[ \t]*<li\b[^>]*>", "- ", md, flags=re.I)
-    md = re.sub(r"(?m)^[ \t]*(?=<(?:/?(?:a|em|p|div|ul)\b))", "", md)
-    return re.sub(r"</?(?:div|p|ul|li|em|b|strong|span|center)\b[^>]*>", "", md, flags=re.I).strip()
+    md = re.sub(r"(?m)^[ \t]*(?=<(?:/?(?:a|em|p|div|ul|strong|b|span|center|details|summary|h[1-6]|br|hr)\b))", "", md)
+    md = re.sub(r"(?m)^(>\s*)\[!(\w+)\]", lambda m: f"{m[1]}**{m[2].capitalize()}**", md)
+    md = re.sub(r"<h([1-6])\b[^>]*>(.*?)</h\1>", lambda m: f"\n{'#' * int(m[1])} {m[2].strip()}\n", md, flags=re.I | re.S)
+    md = re.sub(r"<summary\b[^>]*>(.*?)</summary>", r"\n**\1**\n", md, flags=re.I | re.S)
+    md = re.sub(r"<hr\b[^>]*>", "\n---\n", md, flags=re.I)
+    md = re.sub(r"<br\b[^>]*>", "\n", md, flags=re.I)
+    return re.sub(r"</?(?:div|p|ul|li|em|b|strong|span|center|details)\b[^>]*>", "", md, flags=re.I).strip()
 
 
 class Readme(QTextBrowser):
@@ -345,7 +350,7 @@ class Readme(QTextBrowser):
         base.setPointSizeF(10.5)
         doc.setDefaultFont(base)
         proportional = QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
-        headings = {1: (16.0, 2, 10), 2: (13.0, 18, 6), 3: (11.5, 14, 4)}
+        headings = {1: (16.0, 8, 10), 2: (13.0, 18, 6), 3: (11.5, 14, 4)}
         link = QTextCharFormat()
         link.setForeground(QColor("#b3aaff"))
         code = QTextCharFormat()
@@ -365,6 +370,8 @@ class Readme(QTextBrowser):
             tf.setBorderBrush(QBrush(QColor("#35383a")))
             tf.setCellPadding(7)
             tf.setCellSpacing(0)
+            tf.setTopMargin(6)
+            tf.setBottomMargin(12)
             if tf.width().type() == QTextLength.Type.VariableLength:
                 tf.setWidth(QTextLength(QTextLength.Type.PercentageLength, 100))
             frame.setFormat(tf)
@@ -382,6 +389,13 @@ class Readme(QTextBrowser):
                         cf = cell.format().toTableCellFormat()
                         cf.setBackground(QColor("#26292b"))
                         cell.setFormat(cf)
+        fences = set()
+        b = doc.begin()
+        while b.isValid():
+            f = b.blockFormat()
+            if f.property(QTextFormat.Property.BlockCodeFence) or f.nonBreakableLines():
+                fences.add(b.position())
+            b = b.next()
         block_cursor = QTextCursor(doc)
         block = doc.begin()
         while block.isValid():
@@ -389,6 +403,7 @@ class Readme(QTextBrowser):
             level = fmt.headingLevel()
             listed = block.textList() is not None
             fenced = bool(fmt.property(QTextFormat.Property.BlockCodeFence)) or fmt.nonBreakableLines()
+            fmt.setNonBreakableLines(False)  # wrap long code lines instead of clipping them
             quoted = fmt.property(QTextFormat.Property.BlockQuoteLevel)
             rule = fmt.property(QTextFormat.Property.BlockTrailingHorizontalRulerWidth)
             if block.position() in cells:
@@ -399,9 +414,9 @@ class Readme(QTextBrowser):
                 fmt.setBackground(QColor("#151718"))
                 fmt.setLeftMargin(10)
                 fmt.setRightMargin(10)
-                fmt.setTopMargin(0)
-                fmt.setBottomMargin(0)
-                fmt.setLineHeight(125, proportional)
+                fmt.setTopMargin(0 if block.previous().isValid() and block.previous().position() in fences else 8)
+                fmt.setBottomMargin(0 if block.next().isValid() and block.next().position() in fences else 12)
+                fmt.setLineHeight(100, proportional)
             elif level:
                 size, top, bottom = headings.get(level, (11.0, 14, 4))
                 fmt.setTopMargin(top)

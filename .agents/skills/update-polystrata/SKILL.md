@@ -32,6 +32,7 @@ Compare the actual before/after PolyStrata revisions, including engine, server, 
 ## Verify and finish
 
 - Run `git diff --check` and the available Studio tests. If the local untracked suite exists, run `python3 -m unittest -q test_studio`. Run relevant upstream tests with PolyStrata's own Python.
+- Isolate global Git settings for upstream tests that create temporary repositories. With `fetch.prune=true`, the updater test can fail while fetching unrelated history. From `terminal/` on Linux or macOS, run `GIT_CONFIG_GLOBAL=/dev/null .venv/bin/python -m unittest -q tools.test_setup_update_pull`. Keep the override local to the test command so real fetches and updates use the user's settings.
 - Exercise changed controls offscreen with disposable config copies. Save, reopen and compare the resulting launch settings with PolyStrata. Check reset, invalid combinations, unsupported models and older engines where relevant. Keep temporary QA scripts untracked.
 - For runtime changes, test the affected flow on an available model when practical. Isolate the config, profile, logs, port, cache directories and `POLYSTRATA_UNIT`. Studio can detect outside servers even with a separate unit. Verify the actual reply or side effect, then clean up only the test resources.
 - Commit the Studio changes locally. Verify the intended checkout contains them. Report what changed, what ran on real hardware, simulated or untested cases, and any remaining build or restart issue. Leave pushes and releases to explicit requests.

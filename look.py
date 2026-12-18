@@ -84,7 +84,7 @@ QLabel#chip[state="loading"] { background: AMBER; }
 QLabel#chip[state="failed"] { background: RED; }
 QLabel#rowtitle[changed="true"] { color: #ffab80; }
 QFrame#row:hover { background: #292c2d; }
-QFrame#row[changed="true"] { background: #2b2d2e; }
+QFrame#row[changed="true"] { background: #302924; }
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit {
     background: #17191a; border: 1px solid #393c3e; border-radius: 4px; padding: 5px 8px;
     selection-background-color: #88432a; selection-color: white; }
@@ -120,7 +120,7 @@ QPushButton#flat, QPushButton#nav { background: transparent; border: none; text-
 QPushButton#flat:hover, QPushButton#nav:hover { background: #252728; color: white; }
 QPushButton#flat:disabled { color: #747779; }
 QPushButton#nav { font-weight: 600; }
-QPushButton#nav:checked { background: #303234; color: white; }
+QPushButton#nav:checked { background: #303234; color: #ffab80; }
 QPushButton#small { padding: 4px 9px; font-size: 9pt; }
 QPushButton#userec { background: transparent; border: none; color: GREEN; padding: 2px 0; font-size: 8.5pt; }
 QPushButton#userec:hover { background: #294239; }
@@ -231,12 +231,12 @@ class ModelList(QStyledItemDelegate):
             r.setHeight(r.height() - 26)
         selected = option.state & QStyle.StateFlag.State_Selected
         if selected:
-            p.fillRect(r, QColor("#383b3d"))
+            p.fillRect(r, QColor("#372a23"))
         elif option.state & QStyle.StateFlag.State_MouseOver:
             p.fillRect(r, QColor("#27292a"))
         font, rect, wrap = self.title(option, index)
         p.setFont(font)
-        p.setPen(QColor("white" if selected else "#e8e8e5"))
+        p.setPen(QColor("#ffac82" if selected else "#e8e8e5"))
         p.drawText(rect, wrap, index.data() or "")
         p.setFont(small)
         p.setPen(QColor("#afb1b2"))

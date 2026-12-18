@@ -2,7 +2,7 @@
 
 An unofficial desktop app for [PolyStrata](https://github.com/simplexai-labs/PolyStrata), in the spirit of LM Studio. It is not made or supported by PolyStrata's authors: report problems with the app here, not to PolyStrata. It can:
 
-- install PolyStrata on a machine that doesn't have it yet;
+- switch between an existing PolyStrata installation and a Studio-managed copy;
 - download the models that fit the machine;
 - start, stop and switch models;
 - benchmark short and long prompts on the running model;
@@ -19,7 +19,7 @@ The screenshots show Studio running with copies of three local model configurati
 
 ## What it does
 
-- **Install PolyStrata.** With no PolyStrata on the machine, the app offers to install it. It clones the repository into a folder you pick, then runs PolyStrata's own setup check, which also prepares its Python environment. If git or Python's venv module is missing, the app shows the command that installs it on your distro.
+- **Install PolyStrata.** Studio can download its own copy from GitHub on demand. It clones the repository into a folder you pick, then runs PolyStrata's own setup check, which also prepares its Python environment. If git or Python's venv module is missing, the app shows the command that installs it on your distro.
 - **Download models.** Lists every model PolyStrata's setup offers, with:
   - its download size and the RAM it wants;
   - whether it fits this machine;
@@ -51,7 +51,7 @@ The screenshots show Studio running with copies of three local model configurati
 - **Model info.** Name, architecture, size, experts, layers, quantization, the file's suggested sampling settings and its licence, read from the GGUF file.
 - **Reading pictures.** For models that can read pictures, the “Reads pictures” switch under model details turns it on or off. The first time, it downloads the picture encoder and compiles the picture reader; after that, turning pictures on is instant for every model of that kind, fine-tunes such as uncensored versions included.
 - **Moved model files.** If a model's files are no longer where its settings say, the app searches the home folder and mounted drives and points the settings at the new place.
-- **Updates.** Checks GitHub every hour for new changes to PolyStrata and to this app, shows how many are waiting on the update button, and when it last checked. The update button updates both, then offers to restart the app if it changed.
+- **Updates.** Studio checks GitHub every hour. The update button updates the selected PolyStrata installation and Studio, then offers to restart Studio if it changed.
 
 ## Benchmark a model
 
@@ -83,12 +83,17 @@ On Windows, with [Python](https://www.python.org/downloads/) and [git](https://g
 
 ## Finding PolyStrata
 
-The app looks for an existing install in this order:
+Stop the server and open **Engine** in the sidebar to switch installations, browse for an existing checkout or install a Studio-managed copy. Each has its own engine, Python environment and model settings.
 
-1. `$POLYSTRATA_DIR`;
-2. the folder you picked in the app before;
-3. PolyStrata's own list of installs (`~/.config/polystrata/settings.json`, on Windows `%APPDATA%\PolyStrata\settings.json`);
-4. `~/PolyStrata`, `~/polystrata`, `~/models/PolyStrata` and `~/.local/share/PolyStrata`.
+Both use the same default model folder. Under **Download models → Reuse model**, pick a GGUF from the other installation to create local settings without copying or downloading the model. Studio shows this menu when it finds complete GGUFs you haven't added yet. Leave the files in place so both installations can use them.
+
+At startup, Studio checks these locations in order.
+
+1. `$POLYSTRATA_DIR`, if set
+2. The last selected installation, then the last existing checkout
+3. PolyStrata's own list of installs (`~/.config/polystrata/settings.json`, on Windows `%APPDATA%\PolyStrata\settings.json`)
+4. `~/PolyStrata`, `~/polystrata`, `~/models/PolyStrata` and `~/.local/share/PolyStrata`
+5. The Studio-managed copy
 
 If none is found, it offers to install PolyStrata, or to choose the folder of an install that's somewhere else.
 

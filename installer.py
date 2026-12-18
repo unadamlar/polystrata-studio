@@ -19,10 +19,10 @@ import urllib.request
 from pathlib import Path
 
 import psutil
-from PyQt6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QObject, QProcess, QProcessEnvironment, QSettings, QStandardPaths, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QTextCharFormat, QTextCursor, QTextDocument
-from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
+from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                             QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                              QSizePolicy, QSplitter, QTabWidget, QTextBrowser,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -126,21 +126,35 @@ def ram_gb():
     return psutil.virtual_memory().total / 2**30
 
 
+MANAGED_SETTINGS = POLY_SETTINGS.with_name("studio-managed.json")
+
+
+def managed_root():
+    saved = QSettings("polystrata", "manager").value("managedRoot")
+    return Path(saved) if saved else None
+
+
 def data_dir(root):
-    """Where setup puts model files: the folder PolyStrata remembers, else PolyStrata-data next to the install."""
-    try:
-        return Path(json.loads(POLY_SETTINGS.read_text())["data_dir"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return Path(root).parent / "PolyStrata-data"
+    """Prefer the existing installation's data folder for both copies."""
+    for settings in (POLY_SETTINGS, MANAGED_SETTINGS):
+        try:
+            return Path(json.loads(settings.read_text())["data_dir"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return Path(root).parent / "PolyStrata-data"
 
 
-def mcp_call(script, tool, args=None):
+def mcp_call(root, tool, args=None):
     """One tool call to PolyStrata's MCP server over stdin/stdout."""
     msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
              "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "polystrata-studio", "version": "1"}}},
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}]
-    out = subprocess.run([sys.executable, str(script)], input="".join(json.dumps(m) + "\n" for m in msgs),
+    script = Path(root) / "terminal" / "tools" / "strata_mcp.py"
+    env = dict(os.environ)
+    if Path(root) == managed_root():
+        env["STRATA_SETTINGS_FILE"] = str(MANAGED_SETTINGS)
+    out = subprocess.run([sys.executable, str(script)], input="".join(json.dumps(m) + "\n" for m in msgs), env=env,
                          capture_output=True, text=True, timeout=120, **NO_WINDOW).stdout
     for line in out.splitlines():
         m = json.loads(line)
@@ -188,7 +202,7 @@ print(json.dumps(out))
 def catalog(root, installed_files):
     """Every family and size setup offers, with what fits this machine, setup's recommendation and each family's links."""
     term = Path(root) / "terminal"
-    cat = mcp_call(term / "tools" / "strata_mcp.py", "strata_models")
+    cat = mcp_call(root, "strata_models")
     known = {f["family"] for f in cat["families"]}
     ram = (cat.get("this_pc") or {}).get("ram_gb") or ram_gb()
     try:
@@ -456,6 +470,12 @@ def stop_process(proc):
 def start_setup(proc, root, *args, env=None):
     """Starts setup in `proc` in a process group of its own, so that Ctrl+C (interrupt) reaches only setup's processes.
     Windows: this app has no console (main), so Qt gives setup a hidden console of its own. env: variables to add."""
+    managed = Path(root) == managed_root()
+    if managed:
+        # Setup otherwise gathers files from other installations and rewrites their configs.
+        env = {**(env or {}), "STRATA_SETTINGS_FILE": str(MANAGED_SETTINGS)}
+    if "--data-dir" not in args and (managed or MANAGED_SETTINGS.exists()):
+        args = (*args, "--data-dir", str(data_dir(root)))
     program, args = setup_command(root, *args)
     if env:
         e = QProcessEnvironment.systemEnvironment()
@@ -535,7 +555,7 @@ class SetupRun(QWidget):
         self.start(*result)
 
     def start(self, root, args, env=None):
-        self.result, self.buf = None, b""
+        self.result, self.config, self.buf = None, None, b""
         self.stop_btn.show()
         self.step.setText("Starting setup…")
         self.detail.setText("")
@@ -603,43 +623,41 @@ class SetupRun(QWidget):
         self.finished.emit(code, getattr(self, "config", None) if code == 0 else None)
 
 
-class Welcome(QWidget):
-    """Shown when no PolyStrata is found: checks the machine, clones PolyStrata and runs setup's check."""
-    installed = pyqtSignal(Path)
-    picked = pyqtSignal(Path)
-
-    def __init__(self):
-        super().__init__(objectName="root")
-        self.setWindowTitle("Install PolyStrata")
+class Welcome(QDialog):
+    """Prepare a separate checkout with its own Python environment and run configs."""
+    def __init__(self, parent=None):
+        super().__init__(parent, objectName="root")
+        self.setWindowTitle("Studio-managed PolyStrata")
         self.resize(760, 540)
         self.proc, self.checks = None, []
-        title = QLabel("Install PolyStrata", objectName="title")
-        intro = QLabel("Run models locally with your graphics card and system RAM. Choose a folder for PolyStrata, "
-                       "then pick a model to download. No root access is needed.", wordWrap=True)
+        title = QLabel("Studio-managed PolyStrata", objectName="title")
+        intro = QLabel("Studio downloads its own copy of PolyStrata from GitHub. Each installation has its own "
+                       "engine, updates and model settings. Both can use the same model files.", wordWrap=True)
         cards = graphics_cards()
         pc = QLabel(f"Graphics card: {', '.join(cards) or 'no NVIDIA or AMD card found'}<br>"
                     f"RAM: {ram_gb():.0f} GB", objectName="muted")
         self.problems = QLabel(wordWrap=True, objectName="problemtext")
         self.problems.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.folder = QLineEdit(str(Path.home() / "PolyStrata"))
+        base = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation))
+        self.folder = QLineEdit(str(base / "polystrata-studio" / "PolyStrata"), readOnly=True)
         self.folder.textChanged.connect(self.refresh)
-        change = QPushButton("Change…")
-        change.clicked.connect(self.choose)
+        self.change = QPushButton("Change…")
+        self.change.clicked.connect(self.choose)
         row = QHBoxLayout()
         row.addWidget(self.folder, 1)
-        row.addWidget(change)
+        row.addWidget(self.change)
         self.space = QLabel(objectName="muted", wordWrap=True)
-        self.go = QPushButton("Install PolyStrata", objectName="primary")
+        self.go = QPushButton("Install managed copy", objectName="primary")
         self.go.clicked.connect(self.install)
         self.retry = QPushButton("Check again")
         self.retry.clicked.connect(self.refresh)
-        have = QPushButton("Use an existing installation…", objectName="flat")
-        have.clicked.connect(self.pick)
+        self.have = QPushButton("Cancel" if parent else "Use an existing installation…", objectName="flat")
+        self.have.clicked.connect(self.reject if parent else self.pick)
         buttons = QHBoxLayout()
         buttons.addWidget(self.go)
         buttons.addWidget(self.retry)
         buttons.addStretch()
-        buttons.addWidget(have)
+        buttons.addWidget(self.have)
         self.state = QLabel(objectName="status", wordWrap=True)
         self.bar = QProgressBar(maximum=100, textVisible=False)
         self.bar.setFixedHeight(6)
@@ -667,13 +685,14 @@ class Welcome(QWidget):
     def refresh(self):
         problems = missing_tools()
         d = Path(self.folder.text()).expanduser()
-        if d.exists() and any(d.iterdir()):
+        if d.exists() and (not d.is_dir() or any(d.iterdir())):
             problems.append((f"{d} already has files in it. Pick an empty or new folder.", None))
         self.problems.setText("<br>".join(f"<b>{p}</b>" + (f" Run this in a terminal, then press Check again:"
                                                             f"<br><code>{c}</code>" if c else "") for p, c in problems))
         self.problems.setVisible(bool(problems))
-        self.space.setText(f"{free_gb(d):.0f} GB free there. PolyStrata itself takes about 2 GB; a model takes 10 to "
-                           f"190 GB more (you choose one next, and can put its files on another drive).")
+        self.data = data_dir(self.parent().root() if self.parent() else d)
+        self.space.setText(f"{free_gb(d):.0f} GB free. PolyStrata needs about 2 GB before models.\n"
+                           f"Shared model folder · {self.data}")
         self.go.setEnabled(not problems and self.proc is None)
         self.retry.setVisible(bool(problems))
 
@@ -682,16 +701,25 @@ class Welcome(QWidget):
         if d:
             self.folder.setText(str(Path(d) / "PolyStrata"))
 
-    def pick(self):
-        d = QFileDialog.getExistingDirectory(self, "PolyStrata folder (the one with setup.sh)", str(Path.home()))
+    @staticmethod
+    def existing(parent):
+        d = QFileDialog.getExistingDirectory(parent, "PolyStrata folder (the one with setup.sh)", str(Path.home()))
         if d and (Path(d) / "terminal" / "serve" / "server.py").is_file():
-            self.picked.emit(Path(d))
+            return Path(d).resolve()
         elif d:
-            QMessageBox.warning(self, "PolyStrata", f"{d} isn't a PolyStrata folder (it has no terminal/serve/server.py).")
+            QMessageBox.warning(parent, "PolyStrata", f"{d} isn't a PolyStrata folder (it has no terminal/serve/server.py).")
+
+    def pick(self):
+        if d := self.existing(self):
+            self.target = d
+            self.accept()
+
+    def reject(self):
+        if not self.proc:
+            super().reject()
 
     def install(self):
-        self.target = Path(self.folder.text()).expanduser()
-        self.go.setEnabled(False)
+        self.target = Path(self.folder.text()).resolve()
         for w in (self.state, self.bar, self.log):
             w.show()
         self.state.setText("Downloading PolyStrata from GitHub…")
@@ -699,13 +727,18 @@ class Welcome(QWidget):
 
     def run(self, cmd, then):
         """cmd: a command, or "setup" and setup's arguments."""
+        for w in (self.go, self.have, self.change):
+            w.setEnabled(False)
         self.log.appendPlainText("$ " + " ".join(cmd))
         self.proc = QProcess(self)
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self.output)
         self.proc.finished.connect(lambda code, _s: then(code))
+        self.proc.errorOccurred.connect(lambda error: self.failed(self.proc.errorString())
+                                        if error == QProcess.ProcessError.FailedToStart else None)
         if cmd[0] == "setup":
-            start_setup(self.proc, self.target, *cmd[1:])
+            start_setup(self.proc, self.target, *cmd[1:], "--data-dir", str(self.data),
+                        env={"STRATA_SETTINGS_FILE": str(MANAGED_SETTINGS)})
         else:
             self.proc.start(cmd[0], cmd[1:])
             self.proc.closeWriteChannel()
@@ -744,7 +777,8 @@ class Welcome(QWidget):
             return self.failed("PolyStrata's check found a problem:\n" + "\n".join(c for c in self.checks if c[0] != "✓"))
         self.bar.setValue(100)
         self.state.setText("PolyStrata is installed.")
-        self.installed.emit(self.target)
+        QSettings("polystrata", "manager").setValue("managedRoot", str(self.target))
+        self.accept()
 
     def failed(self, why):
         self.proc = None
@@ -753,8 +787,12 @@ class Welcome(QWidget):
         self.go.clicked.disconnect()
         self.go.clicked.connect(self.again)
         self.go.setEnabled(True)
+        self.have.setEnabled(True)
+        self.change.setEnabled(True)
 
     def again(self):
+        if Path(self.folder.text()).resolve() != self.target:
+            return self.install()
         if self.target.exists() and (self.target / "setup.sh").exists():
             self.cloned(0)                               # the clone worked; only the check is repeated
         else:
@@ -797,10 +835,15 @@ class Discover(QWidget):
         self.pc = QLabel(objectName="muted", wordWrap=True)
         own = QPushButton(icon("folder"), " Import GGUF…", toolTip="Use a model file already on this machine")
         own.clicked.connect(host.add_model)
+        self.reuse = QPushButton("Reuse model", toolTip="Set up a model from another installation using its files in place")
+        self.reuse.setMenu(QMenu(self.reuse))
+        self.reuse.menu().setToolTipsVisible(True)
+        self.reuse.hide()
         head = QHBoxLayout()
         head.addWidget(QLabel("Download models", objectName="title"))
         head.addSpacing(14)
         head.addWidget(self.pc, 1)
+        head.addWidget(self.reuse)
         head.addWidget(own)
 
         self.rec = QLabel(wordWrap=True)
@@ -923,6 +966,12 @@ class Discover(QWidget):
     def load(self, refresh=False):
         """Reads the catalog (half a second: setup's tables and the machine check) and fills the page; the uncensored list
         comes from Hugging Face in the background."""
+        menu = self.reuse.menu()
+        menu.clear()
+        for path in self.host.shared_models():
+            action = menu.addAction(path.name.replace("&", "&&"), lambda checked=False, p=path: self.host.reuse_model(p))
+            action.setToolTip(str(path))
+        self.reuse.setVisible(not menu.isEmpty())
         retry = not isinstance(self.community, dict) and self.community != "searching"
         first = self.cat is None
         if not first and not refresh and not retry and self.error.isHidden():

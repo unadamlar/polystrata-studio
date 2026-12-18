@@ -26,7 +26,8 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QF
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchmark import Benchmarks  # noqa: E402
 from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING, SECTIONS, SETUP_FLAGS  # noqa: E402
-from installer import NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, SetupRun, Welcome, interrupt, start_setup, venv_python  # noqa: E402
+from installer import (NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, SetupRun, Welcome,  # noqa: E402
+                       data_dir, interrupt, managed_root, start_setup, venv_python)
 from look import ACCENT, AMBER, GREEN, GREY, RED, ModelList, icon, style  # noqa: E402
 
 
@@ -34,20 +35,24 @@ def is_install(d):
     return (Path(d) / "terminal" / "serve" / "server.py").is_file()
 
 
-def find_root():
-    """The PolyStrata folder: $POLYSTRATA_DIR, the one picked here before, PolyStrata's own list of installs, or a usual
-    place. None if there is none."""
-    picked = QSettings("polystrata", "manager").value("root")
+def installations():
+    settings = QSettings("polystrata", "manager")
     try:
         installs = [Path(t).parent for t in json.loads(POLY_SETTINGS.read_text()).get("installs", [])]
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, TypeError):
         installs = []
     home = Path.home()
-    for d in [os.environ.get("POLYSTRATA_DIR"), picked, *installs, home / "PolyStrata", home / "polystrata",
-              home / "models" / "PolyStrata", home / ".local" / "share" / "PolyStrata"]:
-        if d and is_install(Path(d).expanduser()):
-            return Path(d).expanduser()
-    return None
+    seen = set()
+    for d in [os.environ.get("POLYSTRATA_DIR"), settings.value("root"), settings.value("existingRoot"),
+              *installs, home / "PolyStrata", home / "polystrata", home / "models" / "PolyStrata",
+              home / ".local" / "share" / "PolyStrata", managed_root()]:
+        if d and is_install(path := Path(d).expanduser()) and (root := path.resolve()) not in seen:
+            seen.add(root)
+            yield root
+
+
+def find_root():
+    return next(installations(), None)
 
 
 ROOT = find_root() or Path.home() / "PolyStrata"
@@ -57,8 +62,15 @@ STUDIO = Path(__file__).resolve().parent             # this app's own clone, upd
 
 def set_root(d):
     global ROOT, TERM
+    settings = QSettings("polystrata", "manager")
+    managed = managed_root()
+    existing = ROOT if d == managed else d
+    if existing != managed and is_install(existing):
+        settings.setValue("existingRoot", str(existing))
     ROOT, TERM = Path(d), Path(d) / "terminal"
-    QSettings("polystrata", "manager").setValue("root", str(d))
+    settings.setValue("root", str(d))
+
+
 UNIT = os.environ.get("POLYSTRATA_UNIT", "polystrata")     # the systemd user service models run as
 SYSTEMD = bool(shutil.which("systemd-run"))         # else (Windows, Mac) the server is a background process
 ALL = {s.key: s for _, ss in SECTIONS for s in ss}
@@ -69,9 +81,9 @@ PRESETS = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.G
 
 # ---- config files
 
-def configs():
+def configs(term=None):
     out = []
-    for p in sorted(TERM.glob("strata-*.json")):
+    for p in sorted((term or TERM).glob("strata-*.json")):
         try:
             c = json.loads(p.read_text())
         except (OSError, ValueError):
@@ -168,7 +180,7 @@ def model_key(p, c):
     m = model_path(c)
     if not m:
         return p
-    paths = shards(Path(c.get("cwd") or TERM) / m)
+    paths = shards(p.parent / (c.get("cwd") or "") / m)
     key = []
     for path in paths:
         try:
@@ -1190,7 +1202,7 @@ def pane(name, *layouts_or_widgets):
 
 
 class Manager(QWidget):
-    def __init__(self):
+    def __init__(self, benchmarks=None):
         super().__init__(objectName="root")
         self.setWindowTitle("PolyStrata Studio")
         self.resize(self.screen().availableGeometry().size().boundedTo(QSize(1440, 900)))
@@ -1233,6 +1245,10 @@ class Manager(QWidget):
         run.addWidget(self.chat_btn)
         self.update_btn = QPushButton(icon("update"), "  Update PolyStrata", objectName="flat")
         self.update_btn.clicked.connect(self.update)
+        self.engine_btn = QPushButton("Engine · " + ("Studio-managed" if ROOT == managed_root() else "Existing"))
+        self.engine_info = f"{ROOT}\nShared model folder · {data_dir(ROOT)}"
+        self.engine_btn.setMenu(QMenu(self.engine_btn))
+        self.engine_btn.menu().aboutToShow.connect(self.engine_menu)
         self.check_btn = QToolButton(icon=icon("refresh"), toolTip="Check for updates", objectName="info")
         self.check_btn.clicked.connect(self.check_updates)
         self.remove_btn = QToolButton(icon=icon("remove"), toolTip="Remove selected model from list", objectName="info")
@@ -1270,7 +1286,7 @@ class Manager(QWidget):
         ram_lay, self.ram_bar, self.ram_val = bar_row("RAM")
         vram_lay, self.vram_bar, self.vram_val = bar_row("VRAM")
         side, side_lay = pane("sidebar", *self.nav, library, self.models, self.profile, self.flush_btn, rule(),
-                              updates, self.update_note, ram_lay, vram_lay)
+                              self.engine_btn, updates, self.update_note, ram_lay, vram_lay)
         side_lay.setContentsMargins(12, 18, 12, 18)
         side_lay.setSpacing(5)
         self.sidebar = side
@@ -1468,7 +1484,8 @@ class Manager(QWidget):
         self.pages = QStackedWidget()
         self.pages.addWidget(split)
         self.pages.addWidget(disc)
-        self.benchmarks = Benchmarks(self)
+        self.benchmarks = benchmarks or Benchmarks(self)
+        self.benchmarks.host = self
         self.pages.addWidget(pane("center", self.benchmarks)[0])
         self.pages.currentChanged.connect(lambda i: self.nav[i].setChecked(True))
         workspace = QHBoxLayout()
@@ -2495,6 +2512,10 @@ class Manager(QWidget):
         self.flush_btn.setVisible(bool(self.srv.get("can_flush")))
         self.flush_btn.setEnabled(not busy)
         self.flush_btn.setText("Saving chat cache…" if self.flushing else "Save chat cache to disk")
+        self.engine_btn.setEnabled(not busy and not src and not self.waiting)
+        self.engine_btn.setToolTip(self.engine_info +
+                                   ("\nStop the server to switch installations." if src else ""))
+        self.discover.reuse.setEnabled(not busy and not self.waiting)
         for b in (self.update_btn, self.check_btn):
             b.setEnabled(not busy)
         self.remove_btn.setEnabled(bool(c) and not busy)
@@ -2604,6 +2625,72 @@ class Manager(QWidget):
     # ---- Download models page
     def root(self):
         return ROOT
+
+    def engine_menu(self):
+        menu = self.engine_btn.menu()
+        menu.clear()
+        managed = managed_root()
+        for root in installations():
+            name = "Studio-managed" if root == managed else "Existing"
+            action = menu.addAction(f"{name} · {str(root).replace('&', '&&')}",
+                                    lambda checked=False, d=root: self.switch_installation(d))
+            action.setCheckable(True)
+            action.setChecked(root == ROOT)
+        menu.addSeparator()
+        menu.addAction("Choose existing installation…", lambda: self.switch_installation(Welcome.existing(self)))
+        if not managed or not is_install(managed):
+            menu.addAction("Install Studio-managed copy…", self.install_managed)
+
+    def install_managed(self):
+        dialog = Welcome(self)
+        if dialog.exec():
+            self.switch_installation(dialog.target)
+        dialog.deleteLater()
+
+    def switch_installation(self, root):
+        if not root or root == ROOT or self.busy() or self.waiting:
+            return
+        if not is_install(root):
+            QMessageBox.warning(self, "PolyStrata", f"Installation missing at {root}.")
+            return
+        self.poll()
+        if self.srv.get("source"):
+            QMessageBox.information(self, "PolyStrata", "Stop the server before switching installations.")
+            return
+        if not self.confirm_edits():
+            return
+        self.timer.stop()
+        self.update_timer.stop()
+        self.background.ready.disconnect()
+        self.discover.background.ready.disconnect()
+        set_root(root)
+        open_manager(self)
+
+    def shared_models(self):
+        """Only offer complete GGUFs that this installation doesn't already use."""
+        seen = {model_key(p, c) for p, c in self.cfgs}
+        for root in installations():
+            if root == ROOT:
+                continue
+            for p, c in configs(root / "terminal"):
+                model = model_path(c)
+                if not model or not model.lower().endswith(".gguf") or "--pack" in c["args"]:
+                    continue
+                path = p.parent / (c.get("cwd") or "") / model
+                key = model_key(p, c)
+                if key not in seen and all(f.is_file() for f in shards(path)):
+                    seen.add(key)
+                    yield path
+
+    def reuse_model(self, path):
+        if self.busy() or self.waiting:
+            return
+        if not self.before_setup(f"Use {path} in this installation? Setup will create local settings and use "
+                                 "the existing model files. It may download or build the engine."):
+            return
+        self.discover.run.start(ROOT, ["--custom-gguf", str(path), "--yes", "--no-start"])
+        self.discover.update_where()
+        self.update_buttons()
 
     def installed_files(self):
         return {Path(m).name for _, c in self.cfgs if (m := model_path(c))}
@@ -2745,6 +2832,14 @@ class Manager(QWidget):
         if e.button() == Qt.MouseButton.BackButton:
             self.pages.setCurrentIndex(0)
 
+    def confirm_edits(self):
+        if self.dirty():
+            b = QMessageBox.question(self, "PolyStrata", "Save your changes before continuing?",
+                                     QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
+                                     | QMessageBox.StandardButton.Cancel)
+            return b == QMessageBox.StandardButton.Discard or (b == QMessageBox.StandardButton.Save and self.save())
+        return True
+
     def closeEvent(self, e):
         for run in (self.discover.run, self.pictures_run):
             if not run.running():
@@ -2754,22 +2849,26 @@ class Manager(QWidget):
                 e.ignore()
                 return
             run.stop(wait=True)
-        if self.dirty():
-            b = QMessageBox.question(self, "PolyStrata", "Save your changes before closing?",
-                                     QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
-                                     | QMessageBox.StandardButton.Cancel)
-            if b == QMessageBox.StandardButton.Cancel:
-                e.ignore()
-                return
-            if b == QMessageBox.StandardButton.Save and not self.save():
-                e.ignore()
-                return
+        if not self.confirm_edits():
+            e.ignore()
+            return
         self.benchmarks.cancel()
         st = QSettings("polystrata", "manager")
         st.setValue("geometry", self.saveGeometry())
         st.setValue("split", self.split.saveState())
         st.setValue("vsplit", self.vsplit.saveState() if self.log_toggle.isChecked() else self.open_log_state)
         e.accept()
+
+
+def open_manager(previous=None):
+    QApplication.instance().manager = w = Manager(previous.benchmarks if previous else None)
+    if previous:
+        w.restoreGeometry(previous.saveGeometry())
+        previous.hide()
+        previous.deleteLater()
+    w.show()
+    if not w.cfgs:
+        w.show_discover()
 
 
 if __name__ == "__main__":
@@ -2786,25 +2885,10 @@ if __name__ == "__main__":
     app.setDesktopFileName("polystrata-studio")
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().with_name("polystrata-studio.svg"))))
     app.setStyleSheet(style())
-    windows = []
-
-    def open_manager(d=None):
-        if d:
-            set_root(d)
-        w = Manager()
-        windows.append(w)
-        w.show()
-        if not w.cfgs:                                  # a new install: straight to the models to download
-            w.show_discover()
-        for x in windows[:-1]:
-            x.close()
-
-    if is_install(ROOT):
-        open_manager()
-    else:
+    if not is_install(ROOT):
         welcome = Welcome()
-        welcome.installed.connect(open_manager)
-        welcome.picked.connect(open_manager)
-        windows.append(welcome)
-        welcome.show()
+        if not welcome.exec():
+            sys.exit(0)
+        set_root(welcome.target)
+    open_manager()
     sys.exit(app.exec())

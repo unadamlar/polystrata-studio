@@ -140,7 +140,7 @@ class Benchmarks(QWidget):
         self.run = QPushButton("Run benchmark", objectName="primary")
         self.run.clicked.connect(self.start)
         self.download = QPushButton("Download models", objectName="primary")
-        self.download.clicked.connect(host.show_discover)
+        self.download.clicked.connect(lambda: self.host.show_discover())
         self.stop = QPushButton("Cancel", visible=False)
         self.stop.clicked.connect(lambda: self.cancel())
         self.status = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)

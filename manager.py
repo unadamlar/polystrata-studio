@@ -1614,7 +1614,7 @@ class Manager(QWidget):
             self.models.add_family(family, items)
         self.models.blockSignals(False)
         self.cur = self.loaded = None
-        self.installed.setText(f"INSTALLED   /   {len(files)}")
+        self.installed.setText("INSTALLED")
         self.profile.hide()
         self.model_info.setVisible(bool(self.cfgs))
         if not self.cfgs:

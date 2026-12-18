@@ -60,6 +60,7 @@ class StudioTest(unittest.TestCase):
                   mock.patch.object(M.subprocess, "run", run),
                   mock.patch.object(QMessageBox, "question", lambda *a, **k: self.answers.pop(0) if self.answers else Yes),
                   mock.patch.object(QMessageBox, "warning", lambda *a, **k: None),
+                  mock.patch.object(I, "free_gb", lambda path: 1000),          # the 90 GB test sizes fit on any disk
                   mock.patch.object(M, "count_updates", lambda d: 0)):        # no git fetch from GitHub
             p.start()
             self.addCleanup(p.stop)

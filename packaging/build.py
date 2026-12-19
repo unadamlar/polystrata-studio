@@ -17,11 +17,11 @@ ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 PYTHONS = ROOT / "build/python"
 FILES = ["manager.py", "installer.py", "benchmark.py", "schema.py", "look.py", "llamacpp.py",
-         "model_files.py", "polystrata-studio.svg"]
+         "model_files.py", "polystudio.svg"]
 
 
 def icon(path, size):
-    reader = QImageReader(str(ROOT / "polystrata-studio.svg"))
+    reader = QImageReader(str(ROOT / "polystudio.svg"))
     reader.setScaledSize(QSize(size, size))
     if not reader.read().save(str(path)):
         sys.exit(f"Could not create {path}")

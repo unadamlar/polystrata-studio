@@ -164,7 +164,7 @@ def data_dir(root):
 def mcp_call(root, tool, args=None):
     """One tool call to PolyStrata's MCP server over stdin/stdout."""
     msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
-             "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "polystrata-studio", "version": "1"}}},
+             "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "polystudio", "version": "1"}}},
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}]
     script = Path(root) / "terminal" / "tools" / "strata_mcp.py"
@@ -829,7 +829,7 @@ class Welcome(QDialog):
         self.problems = QLabel(wordWrap=True, objectName="problemtext")
         self.problems.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         base = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation))
-        self.folder = QLineEdit(str(base / "polystrata-studio" / "PolyStrata"), readOnly=True)
+        self.folder = QLineEdit(str(base / "polystudio" / "PolyStrata"), readOnly=True)
         self.folder.textChanged.connect(self.refresh)
         self.change = QPushButton("Change…")
         self.change.clicked.connect(self.choose)

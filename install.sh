@@ -15,7 +15,7 @@ fi
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 mkdir -p "$data/icons/hicolor/scalable/apps" "$data/applications"
-cp "$here/polystrata-studio.svg" "$data/icons/hicolor/scalable/apps/"
+cp "$here/polystudio.svg" "$data/icons/hicolor/scalable/apps/polystrata-studio.svg"
 cat > "$data/applications/polystrata-studio.desktop" <<EOF
 [Desktop Entry]
 Type=Application

@@ -1223,7 +1223,7 @@ class Manager(QWidget):
         self.remove_btn.clicked.connect(self.remove_model)
         self.remove_btn.setAccessibleName(self.remove_btn.toolTip())
         logo = QLabel()
-        logo.setPixmap(QIcon(str(Path(__file__).resolve().with_name("polystrata-studio.svg"))).pixmap(32, 32))
+        logo.setPixmap(QIcon(str(Path(__file__).resolve().with_name("polystudio.svg"))).pixmap(32, 32))
         self.brand = QWidget()
         brand = QHBoxLayout(self.brand)
         brand.setContentsMargins(0, 0, 0, 0)
@@ -2858,7 +2858,7 @@ class Manager(QWidget):
         git = (STUDIO / ".git").exists()
         self.check_btn.setVisible(git)
         app_link = QPushButton("View releases on GitHub ↗", objectName="linkbtn")
-        app_link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://github.com/unadamlar/polystrata-studio/releases")))
+        app_link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://github.com/unadamlar/polystudio/releases")))
         app_link.setVisible(not git)
         self.update_note = section("PolyStudio", "Desktop app only. PolyStudio checks for updates every hour." if git else
                                    "To update the desktop app, quit PolyStudio and install the new release.",
@@ -3129,7 +3129,7 @@ if __name__ == "__main__":
     sys.excepthook = lambda *e: traceback.print_exception(*e)   # PyQt6 would close the app on an error in any callback
     app.setStyle("Fusion")                              # draws every widget itself, so the dark theme looks the same on any desktop
     app.setDesktopFileName("polystrata-studio")
-    app.setWindowIcon(QIcon(str(Path(__file__).resolve().with_name("polystrata-studio.svg"))))
+    app.setWindowIcon(QIcon(str(Path(__file__).resolve().with_name("polystudio.svg"))))
     app.setStyleSheet(style())
     open_manager()
     sys.exit(app.exec())

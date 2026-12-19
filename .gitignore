@@ -1,5 +1,19 @@
 __pycache__/
 *.pyc
 *.bak
+.venv/
+.ruff_cache/
 /build/
 /dist/
+
+# Local settings and model data
+.env
+.env.*
+!.env.example
+*.gguf
+*.gguf.part
+*.log
+*.pem
+*.key
+strata-*.json
+/polystrata-howto.md

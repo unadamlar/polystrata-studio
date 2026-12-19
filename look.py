@@ -110,12 +110,12 @@ QLineEdit:hover, QComboBox:hover, QSpinBox:hover { border-color: #56595b; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus { border-color: ACCENT; }
 QComboBox { padding-right: 26px; }
 QComboBox::drop-down { border: none; width: 26px; }
-QComboBox::down-arrow { image: url(ASSETS/arrow.svg); }
+QComboBox::down-arrow { image: url("ASSETS/arrow.svg"); }
 QWidget#benchmark QComboBox::drop-down { width: 28px; }
-QWidget#benchmark QComboBox::down-arrow, QComboBox#profile::down-arrow { image: url(ASSETS/chevron-down.svg); width: 12px; height: 8px; }
+QWidget#benchmark QComboBox::down-arrow, QComboBox#profile::down-arrow { image: url("ASSETS/chevron-down.svg"); width: 12px; height: 8px; }
 QWidget#benchmark QSpinBox::up-button, QWidget#benchmark QSpinBox::down-button { width: 26px; border: none; }
-QWidget#benchmark QSpinBox::up-arrow { image: url(ASSETS/chevron-up.svg); width: 10px; height: 6px; }
-QWidget#benchmark QSpinBox::down-arrow { image: url(ASSETS/chevron-down.svg); width: 10px; height: 6px; }
+QWidget#benchmark QSpinBox::up-arrow { image: url("ASSETS/chevron-up.svg"); width: 10px; height: 6px; }
+QWidget#benchmark QSpinBox::down-arrow { image: url("ASSETS/chevron-down.svg"); width: 10px; height: 6px; }
 QWidget#benchmark QComboBox, QWidget#benchmark QSpinBox { min-height: 23px; padding-left: 10px; }
 QPushButton#contextMode { border-radius: 0; border: 1px solid #414445; color: #c0c3c4; }
 QPushButton#contextMode[edge="first"] { border-top-left-radius: 8px; border-bottom-left-radius: 8px; }
@@ -158,12 +158,12 @@ QToolButton:focus, QPushButton#flat:focus, QPushButton#nav:focus { color: #ffab8
 QCheckBox#filter::indicator:focus { border-color: ACCENT; }
 QCheckBox { spacing: 7px; }
 QCheckBox::indicator { width: 31px; height: 18px; }
-QCheckBox::indicator:unchecked { image: url(ASSETS/switch-off.svg); }
-QCheckBox::indicator:checked { image: url(ASSETS/switch-on.svg); }
+QCheckBox::indicator:unchecked { image: url("ASSETS/switch-off.svg"); }
+QCheckBox::indicator:checked { image: url("ASSETS/switch-on.svg"); }
 QCheckBox#filter { font-size: 9pt; color: #c6c8c9; }
 QCheckBox#filter:checked { color: #ffab80; }
 QCheckBox#filter::indicator { width: 12px; height: 12px; border: 1px solid #65696c; border-radius: 3px; image: none; }
-QCheckBox#filter::indicator:checked { background: ACCENT; border-color: ACCENT; image: url(ASSETS/tick.svg); }
+QCheckBox#filter::indicator:checked { background: ACCENT; border-color: ACCENT; image: url("ASSETS/tick.svg"); }
 QSlider::groove:horizontal { height: 3px; background: #45494a; }
 QSlider::sub-page:horizontal { background: ACCENT; }
 QSlider::handle:horizontal { background: #eeece6; width: 14px; margin: -6px 0; border-radius: 7px; }

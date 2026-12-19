@@ -1437,7 +1437,7 @@ class Discover(QWidget):
         if current and current.isHidden():
             self.families.setCurrentRow(-1)
         if not llamacpp.executable() and not self.ps_installed:
-            self.prompt.setText("Open Runtimes to choose llama-server or install PolyStrata.\n"
+            self.prompt.setText("Open Runtimes & updates to choose llama-server or install PolyStrata.\n"
                                 "You can browse models before choosing a runtime.")
         elif not words:
             self.prompt.setText("Search Hugging Face or select a model to compare sizes and runtimes.\n"

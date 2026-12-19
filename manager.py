@@ -183,7 +183,7 @@ def problems(c):
     """What stops this model from starting, in words."""
     out = [f"Model file not found: {f}" for f in model_missing(c)]
     if not Path(c.get("exe", "")).is_file():
-        out.append("Choose llama-server in Runtimes." if c.get("runtime") == "llama.cpp" else
+        out.append("Choose llama-server under Runtimes & updates." if c.get("runtime") == "llama.cpp" else
                    f"Engine not found: {c.get('exe')}. Update PolyStrata to rebuild it.")
     if c.get("tokenizer") and not Path(c["tokenizer"]).exists():
         out.append(f"Tokenizer not found: {c['tokenizer']}. Run Update PolyStrata to prepare it again.")
@@ -823,17 +823,13 @@ def ready(port):
     return get_json(port, "/health") is not None
 
 
-def count_updates(d):
-    """New commits on GitHub not yet installed in clone d, or None when GitHub can't be reached."""
+def studio_changes():
+    """Fetch once for both the hourly check and the list of pending changes."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    try:
-        if subprocess.run(["git", "-C", str(d), "fetch", "-q"], capture_output=True, timeout=120, env=env, **NO_WINDOW).returncode:
-            return None
-        n = subprocess.run(["git", "-C", str(d), "rev-list", "--count", "HEAD..@{u}"],
-                           capture_output=True, text=True, timeout=10, **NO_WINDOW).stdout.strip()
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return int(n) if n.isdigit() else None
+    git = ["git", "-C", str(STUDIO)]
+    subprocess.run([*git, "fetch", "-q"], capture_output=True, timeout=120, env=env, check=True, **NO_WINDOW)
+    return subprocess.run([*git, "log", "--format=%s", "HEAD..@{u}"], capture_output=True, text=True, errors="replace",
+                          timeout=10, check=True, **NO_WINDOW).stdout.strip()
 
 
 def studio_code():
@@ -1200,18 +1196,12 @@ class Manager(QWidget):
         self.srv, self.started_at = {}, None
         self.scanning, self.scanned_for, self.mounts, self.checking = False, None, "", False
         self.background = Background()                      # model file search and update check, off the UI thread
-        self.waiting = None                                 # a run held back until that check ends
-        self.update_result = None                           # (colour, words) of the last update gone wrong, until one succeeds
         mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
 
         # Library and server controls
         self.models = InstalledModels()
         self.models.model().rowsMoved.connect(self.remember_models)
         self.models.currentRowChanged.connect(self.select_model)
-        self.profile = QComboBox(objectName="profile", toolTip="Choose the settings to edit and start for this model")
-        self.profile.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.profile.setAccessibleName("Runtime and configuration")
-        self.profile.activated.connect(self.select_profile)
         self.start_btn = QPushButton("Start", objectName="primary")
         self.stop_btn, self.chat_btn = QPushButton("Stop"), QPushButton("Open chat")
         self.start_btn.setIcon(icon("start", "#17191a"))
@@ -1229,19 +1219,9 @@ class Manager(QWidget):
         run.addWidget(self.start_btn)
         run.addWidget(self.stop_btn)
         run.addWidget(self.chat_btn)
-        self.update_label = "  Update PolyStudio"
-        self.update_btn = QPushButton(icon("update"), self.update_label, objectName="flat")
-        self.update_btn.clicked.connect(self.update_studio)
-        self.engine_btn = QPushButton("Runtimes")
-        self.engine_info = f"Configure or update a runtime\nModel folder · {data_dir(ROOT)}"
-        self.engine_btn.setMenu(QMenu(self.engine_btn))
-        self.engine_btn.menu().aboutToShow.connect(self.engine_menu)
-        self.check_btn = QToolButton(icon=icon("refresh"), toolTip="Check for PolyStudio updates", objectName="info")
-        self.check_btn.clicked.connect(self.check_updates)
         self.remove_btn = QToolButton(icon=icon("remove"), toolTip="Remove selected model from list", objectName="info")
         self.remove_btn.clicked.connect(self.remove_model)
-        for button in (self.remove_btn, self.check_btn):
-            button.setAccessibleName(button.toolTip())
+        self.remove_btn.setAccessibleName(self.remove_btn.toolTip())
         logo = QLabel()
         logo.setPixmap(QIcon(str(Path(__file__).resolve().with_name("polystrata-studio.svg"))).pixmap(32, 32))
         self.brand = QWidget()
@@ -1250,32 +1230,26 @@ class Manager(QWidget):
         brand.setSpacing(11)
         brand.addWidget(logo)
         brand.addWidget(QLabel('Poly<span style="font-weight:400">Studio</span>', objectName="brand"), 1)
-        self.update_note = QLabel(objectName="updateNote", wordWrap=True)
-        self.update_note.setContentsMargins(10, 0, 0, 5)
-        self.update_state = None                            # (changes waiting or None, when checked)
         self.nav = []                                   # the pages, always reachable from the sidebar
-        pages = (("library", "My models"), ("download", "Download models"), ("benchmark", "Benchmarks"))
+        pages = (("library", "My models"), ("download", "Download models"), ("benchmark", "Benchmarks"),
+                 ("refresh", "Runtimes && updates"))
         for i, (symbol, text) in enumerate(pages):
             b = QPushButton(icon(symbol), "  " + text, objectName="nav",
                             checkable=True, autoExclusive=True, checked=i == 0,
                             cursor=Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _, i=i: self.show_discover() if i == 1 else self.pages.setCurrentIndex(i))
             self.nav.append(b)
+        self.available = QLabel("PolyStudio update available", objectName="badge")
+        self.available.setContentsMargins(10, 0, 0, 0)
+        self.available.hide()
         self.installed = QLabel(objectName="caption")
         library = QHBoxLayout()
         library.setContentsMargins(10, 12, 6, 2)
         library.addWidget(self.installed, 1)
         library.addWidget(self.remove_btn)
-        updates = QHBoxLayout()
-        updates.setContentsMargins(0, 0, 6, 0)
-        updates.addWidget(self.update_btn, 1)
-        updates.addWidget(self.check_btn)
-        for button in (self.update_btn, self.check_btn):
-            button.setVisible((STUDIO / ".git").exists())
         ram_lay, self.ram_bar, self.ram_val = bar_row("RAM")
         vram_lay, self.vram_bar, self.vram_val = bar_row("VRAM")
-        side, side_lay = pane("sidebar", *self.nav, library, self.models, self.profile, self.flush_btn, rule(),
-                              self.engine_btn, updates, self.update_note, ram_lay, vram_lay)
+        side, side_lay = pane("sidebar", *self.nav, self.available, library, self.models, self.flush_btn, rule(), ram_lay, vram_lay)
         side_lay.setContentsMargins(12, 18, 12, 18)
         side_lay.setSpacing(5)
         self.sidebar = side
@@ -1333,6 +1307,31 @@ class Manager(QWidget):
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         info_lay.addWidget(self.model_title)
+        runtime_row = QHBoxLayout()
+        runtime_row.setContentsMargins(0, 6, 0, 4)
+        runtime_row.addWidget(QLabel("Runtime", objectName="caption"))
+        self.runtime_name = QLabel()
+        runtime_row.addWidget(self.runtime_name)
+        choices = QHBoxLayout()
+        choices.setSpacing(0)
+        self.runtime_buttons = {}
+        for name, edge in (("PolyStrata", "first"), ("llama.cpp", "last")):
+            button = QPushButton(name, checkable=True, objectName="contextMode")
+            button.setProperty("edge", edge)
+            button.setToolTip(f"Edit this model’s {name} settings. Start the model to use them.")
+            button.clicked.connect(lambda _, name=name: self.choose_config(self.cards[self.cur].runtimes[name]))
+            self.runtime_buttons[name] = button
+            choices.addWidget(button)
+        runtime_row.addLayout(choices)
+        self.add_runtime = QPushButton(objectName="linkbtn")
+        self.add_runtime.clicked.connect(self.add_configuration)
+        runtime_row.addWidget(self.add_runtime)
+        runtime_row.addStretch()
+        info_lay.addLayout(runtime_row)
+        self.profile = QComboBox(objectName="profile", accessibleName="Configuration for this runtime")
+        self.profile.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.profile.activated.connect(lambda i: self.choose_config(self.profile.itemData(i)))
+        info_lay.addWidget(self.profile)
         self.open_folder_btn = QPushButton(icon("folder"), " Show in folder", objectName="small")
         self.open_folder_btn.clicked.connect(self.open_model_folder)
         model_head = QHBoxLayout()
@@ -1489,6 +1488,7 @@ class Manager(QWidget):
         self.benchmarks = benchmarks or Benchmarks(self)
         self.benchmarks.host = self
         self.pages.addWidget(pane("center", self.benchmarks)[0])
+        self.pages.addWidget(self.runtime_page())
         self.pages.currentChanged.connect(lambda i: self.nav[i].setChecked(True))
         workspace = QHBoxLayout()
         workspace.setSpacing(0)
@@ -1523,9 +1523,9 @@ class Manager(QWidget):
         self.refresh_models()
         self.timer = QTimer(self, interval=2000, timeout=self.poll)
         self.timer.start()
-        self.update_timer = QTimer(self, interval=3600 * 1000, timeout=self.check_updates_quietly)
+        self.update_timer = QTimer(self, interval=3600 * 1000, timeout=self.check_updates)
         self.update_timer.start()
-        self.check_updates_quietly()
+        self.check_updates()
         self.poll()
 
     def resizeEvent(self, event):
@@ -1608,9 +1608,12 @@ class Manager(QWidget):
             item = QListWidgetItem(label)
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
             item.paths, item.family, item.active = paths, family, p
-            runtimes = {self.by_name(q.name)[1].get("runtime", "PolyStrata") for q in paths}
-            runtime = next(iter(runtimes)) if len(runtimes) == 1 else f"{len(runtimes)} runtimes"
-            count = f"{len(paths)} configs" if len(paths) > len(runtimes) else ""
+            item.runtimes = {}  # Last configuration selected for each runtime.
+            for q in paths:
+                item.runtimes.setdefault(self.by_name(q.name)[1].get("runtime", "PolyStrata"), q)
+            n = len(item.runtimes)
+            runtime = next(iter(item.runtimes)) if n == 1 else f"{n} runtimes"
+            count = f"{len(paths)} configs" if len(paths) > n else ""
             item.setData(ModelList.SUB, " · ".join(filter(None, (runtime, model_sub(c, label), count))))
             families.setdefault(family, []).append(item)
             self.cards.update(dict.fromkeys(paths, item))
@@ -1624,7 +1627,6 @@ class Manager(QWidget):
         self.models.blockSignals(False)
         self.cur = self.loaded = None
         self.installed.setText("Local models")
-        self.profile.hide()
         self.model_info.setVisible(bool(self.cfgs))
         if not self.cfgs:
             self.problem.hide()
@@ -1710,8 +1712,7 @@ class Manager(QWidget):
             item.active = p
             self.remember_models()
         if p == self.cur and not force:
-            if len(item.paths) > 1:
-                self.profile.setCurrentIndex(item.paths.index(p))
+            self.show_profiles()
             return
         self.cur = p
         p, c = self.selected()
@@ -1763,32 +1764,39 @@ class Manager(QWidget):
                 for p, label in zip(paths, labels)]
 
     def show_profiles(self):
-        paths = self.cards[self.cur].paths
-        self.profile.clear()
-        self.profile.show()
-        self.remove_btn.setToolTip("Remove selected configuration" if len(paths) > 1 else "Remove model from list")
+        item = self.cards[self.cur]
+        self.remove_btn.setToolTip("Remove selected configuration" if len(item.paths) > 1 else "Remove model from list")
         self.remove_btn.setAccessibleName(self.remove_btn.toolTip())
-        runtimes = {self.by_name(p.name)[1].get("runtime", "PolyStrata") for p in paths}
-        for i, (p, label) in enumerate(self.profile_entries(paths)):
-            self.profile.addItem(label, p)
-            self.profile.setItemData(i, str(p), Qt.ItemDataRole.ToolTipRole)
-        self.profile.setCurrentIndex(paths.index(self.cur))
         _, c = self.selected()
-        if (model_path(c) or "").lower().endswith(".gguf") and not model_missing(c):
-            if "llama.cpp" not in runtimes:
-                self.profile.addItem("Add llama.cpp configuration…", "llama.cpp")
-            elif "PolyStrata" not in runtimes and is_install(ROOT):
-                known = (self.discover.cat or {}).get("architectures")
-                if not known or not self.arch or self.arch in known:
-                    self.profile.addItem("Add PolyStrata configuration…", "PolyStrata")
+        current = c.get("runtime", "PolyStrata")
+        item.runtimes[current] = self.cur
+        single = len(item.runtimes) == 1
+        self.runtime_name.setVisible(single)
+        self.runtime_name.setText(current)
+        for name, button in self.runtime_buttons.items():
+            button.setVisible(not single)
+            button.setChecked(name == current)
+        self.profile.clear()
+        profiles = [p for p in item.paths if self.by_name(p.name)[1].get("runtime", "PolyStrata") == current]
+        self.profile.setVisible(len(profiles) > 1)
+        if len(profiles) > 1:
+            for i, (path, label) in enumerate(self.profile_entries(profiles)):
+                self.profile.addItem(label, path)
+                self.profile.setItemData(i, str(path), Qt.ItemDataRole.ToolTipRole)
+            self.profile.setCurrentIndex(profiles.index(self.cur))
 
-    def select_profile(self, index):
-        target = self.profile.itemData(index)
-        if isinstance(target, Path):
-            return self.choose_config(target)
-        self.profile.setCurrentIndex(self.cards[self.cur].paths.index(self.cur))
-        if not self.busy() and self.confirm_edits():
-            self.import_gguf(model_path(self.selected()[1]), target)
+        self.add_runtime.hide()
+        if single and (model_path(c) or "").lower().endswith(".gguf") and not model_missing(c):
+            known = (self.discover.cat or {}).get("architectures")
+            if not is_llama(c) or (is_install(ROOT) and (not known or not self.arch or self.arch in known)):
+                self.other_runtime = "PolyStrata" if is_llama(c) else "llama.cpp"
+                self.add_runtime.setText(f"Add {self.other_runtime} settings")
+                self.add_runtime.setToolTip(f"Create separate {self.other_runtime} settings for the same model files.")
+                self.add_runtime.show()
+
+    def add_configuration(self):
+        if self.confirm_edits():
+            self.import_gguf(model_path(self.selected()[1]), self.other_runtime)
 
     def show_problems(self):
         p, c = self.selected()
@@ -2628,7 +2636,6 @@ class Manager(QWidget):
             self.chip.setProperty("state", chip[1])
             self.chip.style().unpolish(self.chip)
             self.chip.style().polish(self.chip)
-        self.show_update_note()
         if source and loaded_c:
             self.show_log(loaded_p.with_suffix(".log") if llama else loaded_c.get("log"))
         self.show_memory(int((loaded_c or self.selected()[1] or {}).get("gpu") or 0))
@@ -2658,7 +2665,8 @@ class Manager(QWidget):
         src, loaded = self.srv.get("source"), self.srv.get("loaded")
         self.start_btn.setText("Start" if not src else "Restart" if p == loaded else "Switch model")
         if src and p and p != loaded and loaded in self.cards[p].paths:
-            self.start_btn.setText("Switch configuration")
+            self.start_btn.setText("Switch runtime" if is_llama(c) != is_llama(self.by_name(loaded.name)[1])
+                                   else "Switch configuration")
         self.start_btn.setEnabled(bool(c) and not problems(c) and not busy)
         self.start_btn.setToolTip("\n".join(problems(c)) if c else "")
         self.stop_btn.setEnabled(bool(src) and not busy)
@@ -2666,12 +2674,17 @@ class Manager(QWidget):
         self.flush_btn.setVisible(bool(self.srv.get("can_flush")))
         self.flush_btn.setEnabled(not busy)
         self.flush_btn.setText("Saving chat cache…" if self.flushing else "Save chat cache to disk")
-        self.engine_btn.setEnabled(not installing and not self.waiting)
-        self.engine_btn.setToolTip(self.engine_info +
-                                   ("\nStop the server to change runtimes." if src else ""))
-        self.discover.reuse.setEnabled(not busy and not self.waiting)
-        for b in (self.update_btn, self.check_btn):
-            b.setEnabled(not installing)
+        self.discover.reuse.setEnabled(not busy)
+        self.add_runtime.setEnabled(not installing)
+        self.update_btn.setEnabled(not installing and not self.checking)
+        self.check_btn.setEnabled(not busy and not self.checking)
+        self.poly_update.setEnabled(not installing)
+        for button in (self.choose_server, self.poly_folder, self.poly_install):
+            button.setEnabled(not installing and not src)
+        reason = ("Wait for the current task to finish before installing or updating." if installing else
+                  "Stop the server to change the PolyStrata folder or llama-server." if src else "")
+        self.runtime_note.setText(reason)
+        self.runtime_note.setVisible(bool(reason))
         self.remove_btn.setEnabled(bool(c) and not busy)
         m = model_path(c) if c else None
         mp = Path(m) if m else None
@@ -2700,19 +2713,10 @@ class Manager(QWidget):
             self.server_log.verticalScrollBar().setValue(self.server_log.verticalScrollBar().maximum())
 
     # ---- maintenance (setup.sh and git, output streamed to the setup tab)
-    def run(self, program, args, title, refresh=True, then=None, append=False):
-        """program: a command, or "setup" for PolyStrata's setup. then(exit code) runs when it ends; append keeps the
-        output of the run before."""
+    def run(self, program, args, title, refresh=True, then=None):
         if self.proc:
             return
-        if self.checking:                               # its git fetch would race this run's git: "Cannot fast-forward to multiple branches"
-            self.waiting = lambda: self.run(program, args, title, refresh, then, append)
-            self.setup_log.appendPlainText("\nWaiting for the update check to finish ...") if append else self.setup_log.setPlainText("Waiting for the update check to finish ...")
-            self.log_toggle.setChecked(True)
-            self.tabs.setCurrentWidget(self.setup_log)
-            return
-        line = f"$ {program} {' '.join(args)}\n"
-        self.setup_log.appendPlainText("\n" + line) if append else self.setup_log.setPlainText(line)
+        self.setup_log.setPlainText(f"$ {program} {' '.join(args)}\n")
         self.log_toggle.setChecked(True)
         self.tabs.setCurrentWidget(self.setup_log)
         self.proc = QProcess(self)
@@ -2736,8 +2740,7 @@ class Manager(QWidget):
         self.setup_log.appendPlainText(f"\n{title}: {'done' if code == 0 else f'failed (exit {code})'}")
         self.proc = None
         if then:
-            then(code)                                  # before the quiet check, whose git fetch would race its git
-        self.check_updates_quietly()
+            then(code)
         if refresh:
             self.refresh_models()
         self.update_buttons()
@@ -2780,34 +2783,107 @@ class Manager(QWidget):
         self.log_toggle.setChecked(True)
         self.tabs.setCurrentWidget(self.setup_log)
 
-    # ---- Download models page
+    # ---- Runtime installations and updates
     def root(self):
         return ROOT
 
-    def engine_menu(self):
-        menu = self.engine_btn.menu()
-        menu.clear()
-        menu.addSection("llama.cpp")
-        menu.addAction(llamacpp.executable() or "llama-server not found").setEnabled(False)
-        menu.addAction("Choose llama-server…", self.choose_llama).setEnabled(not self.srv.get("source"))
-        menu.addAction("Get or update llama.cpp ↗", lambda: QDesktopServices.openUrl(
-            QUrl("https://github.com/ggml-org/llama.cpp/releases")))
-        menu.addSection("PolyStrata")
+    def runtime_page(self):
+        page, layout = pane("center", QLabel("Runtimes & updates", objectName="title"),
+                            QLabel("Choose which runtime to use for each model in My models.", objectName="muted"))
+        self.runtime_note = QLabel(wordWrap=True, objectName="badge")
+        layout.addWidget(self.runtime_note)
+
+        def section(name, description, *actions):
+            layout.addSpacing(6)
+            layout.addWidget(rule())
+            layout.addWidget(QLabel(name, objectName="blanktitle"))
+            layout.addWidget(QLabel(description, objectName="muted", wordWrap=True))
+            detail = QLabel(objectName="file", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+            detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            layout.addWidget(detail)
+            row = QHBoxLayout()
+            for action in actions:
+                row.addWidget(action)
+            row.addStretch()
+            layout.addLayout(row)
+            return detail
+
+        self.choose_server = QPushButton("Choose llama-server…")
+        self.choose_server.clicked.connect(self.choose_llama)
+        releases = QPushButton("View releases on GitHub ↗", objectName="linkbtn")
+        releases.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://github.com/ggml-org/llama.cpp/releases")))
+        self.server_path = section("llama.cpp", "To install or update, extract a release and choose its llama-server file.",
+                                   self.choose_server, releases)
+        self.server_path.setText(llamacpp.executable() or "No llama-server found")
+
+        self.poly_update = QPushButton("Update PolyStrata")
+        self.poly_update.clicked.connect(self.update_polystrata)
+        self.poly_folder = QPushButton("Choose PolyStrata folder…")
+
+        def browse():
+            self.switch_installation(Welcome.existing(self))
+
+        installed = is_install(ROOT)
+        self.poly_install = QPushButton("Install separate copy…" if installed else "Install PolyStrata…")
+        self.poly_install.clicked.connect(self.install_managed)
         managed = managed_root()
-        for root in installations():
-            name = "Studio-managed" if root == managed else "Existing"
-            action = menu.addAction(f"{name} · {str(root).replace('&', '&&')}",
-                                    lambda checked=False, d=root: self.switch_installation(d))
-            action.setCheckable(True)
-            action.setChecked(root == ROOT)
-            action.setEnabled(not self.srv.get("source"))
-        menu.addSeparator()
-        if is_install(ROOT):
-            menu.addAction("Update PolyStrata", self.update_polystrata)
-        menu.addAction("Choose PolyStrata folder…", lambda: self.switch_installation(Welcome.existing(self))).setEnabled(
-            not self.srv.get("source"))
-        if not managed or not is_install(managed):
-            menu.addAction("Install PolyStrata…", self.install_managed).setEnabled(not self.srv.get("source"))
+        self.poly_install.setVisible(not managed or not is_install(managed))
+        self.poly_update.setVisible(installed)
+        roots = list(installations())
+        if len(roots) > 1:
+            self.poly_folder.setText("Switch installation")
+            menu = QMenu(self.poly_folder)
+            self.poly_folder.setMenu(menu)
+            for root in roots:
+                name = "Studio-managed" if root == managed else "Existing"
+                action = menu.addAction(f"{name} · {str(root).replace('&', '&&')}",
+                                        lambda checked=False, d=root: self.switch_installation(d))
+                action.setCheckable(True)
+                action.setChecked(root == ROOT)
+            menu.addSeparator()
+            menu.addAction("Choose PolyStrata folder…", browse)
+        else:
+            self.poly_folder.clicked.connect(browse)
+        description = ("Updates apply only to this installation." if installed else
+                       "Install a copy managed by PolyStudio or choose an existing installation.")
+        folder = section("PolyStrata", description, self.poly_update, self.poly_install, self.poly_folder)
+        folder.setText(str(ROOT) if installed else "No installation selected")
+        folder.setToolTip(f"Model folder · {data_dir(ROOT)}")
+
+        self.check_btn = QPushButton("Check for app updates")
+        self.check_btn.clicked.connect(self.check_updates)
+        self.update_btn = QPushButton("Update PolyStudio", objectName="primary")
+        self.update_btn.clicked.connect(self.update_studio)
+        self.update_btn.hide()
+        git = (STUDIO / ".git").exists()
+        self.check_btn.setVisible(git)
+        app_link = QPushButton("View releases on GitHub ↗", objectName="linkbtn")
+        app_link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://github.com/unadamlar/polystrata-studio/releases")))
+        app_link.setVisible(not git)
+        self.update_note = section("PolyStudio", "Desktop app only. PolyStudio checks for updates every hour." if git else
+                                   "To update the desktop app, quit PolyStudio and install the new release.",
+                                   self.update_btn, self.check_btn, app_link)
+        self.update_note.setObjectName("muted")
+        self.update_note.setVisible(git)
+        self.changes = QPlainTextEdit(readOnly=True, accessibleName="Available PolyStudio changes")
+        self.changes.setMaximumHeight(110)
+        self.changes.hide()
+        layout.addWidget(self.changes)
+        activity = QPlainTextEdit(readOnly=True, accessibleName="Activity")
+        activity.setDocument(self.setup_log.document())
+        activity.setFont(self.setup_log.font())
+        log = QLabel("Activity", objectName="caption")
+        log.hide()
+        activity.hide()
+        activity.textChanged.connect(lambda: log.setVisible(not activity.document().isEmpty()))
+        activity.textChanged.connect(lambda: activity.setVisible(not activity.document().isEmpty()))
+        activity.textChanged.connect(lambda: activity.moveCursor(QTextCursor.MoveOperation.End))
+        layout.addWidget(log)
+        layout.addWidget(activity)
+        layout.addStretch()
+        scroll = QScrollArea(widgetResizable=True)
+        scroll.setWidget(page)
+        return scroll
 
     def choose_llama(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose llama-server", llamacpp.executable() or str(Path.home()),
@@ -2818,6 +2894,7 @@ class Manager(QWidget):
             QMessageBox.warning(self, "PolyStudio", "Select an executable llama-server file.")
             return False
         llamacpp.set_executable(path)
+        self.server_path.setText(path)
         self.refresh_models()
         return True
 
@@ -2828,7 +2905,7 @@ class Manager(QWidget):
         dialog.deleteLater()
 
     def switch_installation(self, root):
-        if not root or root == ROOT or self.busy() or self.downloading() or self.waiting:
+        if not root or root == ROOT or self.busy() or self.downloading():
             return
         if not is_install(root):
             QMessageBox.warning(self, "PolyStudio", f"Installation missing at {root}.")
@@ -2863,7 +2940,7 @@ class Manager(QWidget):
                     yield path
 
     def reuse_model(self, path):
-        if self.busy() or self.waiting:
+        if self.busy():
             return
         if not self.before_setup(f"Use {path} with PolyStrata? PolyStrata will create local settings and use "
                                  "the existing model files. It may download or build the engine."):
@@ -2885,52 +2962,34 @@ class Manager(QWidget):
         self.notice.setText("Model added to My models.")
         self.notice.show()
 
-    def check_updates_quietly(self):
-        """git fetch in the background (now and every hour): the update button shows how many changes are waiting."""
+    def check_updates(self):
         if self.checking or self.proc or not (STUDIO / ".git").exists():
             return
         self.checking = True
-        self.background.run(lambda: count_updates(STUDIO), lambda n: self.show_updates(None if isinstance(n, Exception) else n))
+        self.update_note.setText("Checking for updates…")
+        self.check_btn.setEnabled(False)
+        self.update_btn.setEnabled(False)
+        self.background.run(studio_changes, self.show_updates)
 
-    def show_update_note(self):
-        """When PolyStudio was last checked for updates, and what was found, in words that stay current."""
-        if not self.update_state:
-            self.update_note.setText("Checking for updates…" if self.checking else "")
-            return
-        n, at = self.update_state
-        mins = int((time.time() - at) // 60)
-        ago = "just now" if mins < 1 else f"{mins} min ago" if mins < 60 else f"at {time.strftime('%H:%M', time.localtime(at))}"
-        found = "Update check failed" if n is None else "Up to date" if not n else f"{n} update{'s' * (n != 1)} waiting"
-        text = f"{found} · {ago}"
-        if self.update_result:
-            text = f"<span style='color:{self.update_result[0]}'>{self.update_result[1]}</span><br>{text}"
-        if self.update_note.text() != text:
-            self.update_note.setText(text)
-
-    def show_updates(self, n):
+    def show_updates(self, changes):
         self.checking = False
-        if self.waiting:
-            self.waiting, run = None, self.waiting
-            run()
-        self.update_state = (n, time.time())
-        self.show_update_note()
-        when = time.strftime("%H:%M")
-        if n is None:
-            self.update_btn.setText(self.update_label)
-            self.update_btn.setToolTip(f"Couldn’t check for updates at {when}. Studio will try again in an hour.")
+        failed = isinstance(changes, Exception)
+        available = bool(changes) and not failed
+        self.check_btn.setText("Retry check" if failed else "Check for app updates")
+        self.update_btn.setVisible(available)
+        self.changes.setPlainText(changes if available else "")
+        self.changes.setVisible(available)
+        self.available.setVisible(available)
+        if isinstance(changes, FileNotFoundError):
+            status = "Install Git to check for app updates"
+        elif isinstance(changes, subprocess.CalledProcessError) and "log" in changes.cmd:
+            status = "Couldn’t compare this branch with its upstream"
+        elif failed:
+            status = "Couldn’t fetch app updates. Check your connection and Git access."
         else:
-            self.update_btn.setText(self.update_label + (f" ({n})" if n else ""))
-            self.update_btn.setToolTip(f"{n} new change{'s' if n != 1 else ''} to PolyStudio on GitHub (checked {when}). "
-                                       "Use the refresh button to list them." if n else f"Up to date (checked {when}).")
-        f = self.update_btn.font()
-        f.setBold(bool(n))
-        self.update_btn.setFont(f)
-
-    def check_updates(self):
-        self.run("git", ["-C", str(STUDIO), "fetch", "-q"], "Check PolyStudio updates", refresh=False,
-                 then=lambda code: None if code else self.run(
-                     "git", ["-C", str(STUDIO), "log", "--oneline", "--no-decorate", "HEAD..@{u}"],
-                     "PolyStudio changes", refresh=False, append=True))
+            status = "Update available" if available else "Up to date"
+        self.update_note.setText(status if failed else f"{status} · Checked at {time.strftime('%H:%M')}")
+        self.update_buttons()
 
     def update_polystrata(self):
         running = self.srv.get("loaded") if self.srv.get("runtime") != "llama.cpp" else None
@@ -2945,18 +3004,22 @@ class Manager(QWidget):
                     if self.cur == running:
                         self.start()
 
-        if self.before_setup("Update PolyStrata?"):
+        if self.before_setup(f"Update PolyStrata in {ROOT}?"):
             self.run("setup", ["--update"], "Update PolyStrata", then=after)
 
     def update_studio(self):
         def after(code):
-            self.update_result = (RED, "PolyStudio update failed. See Activity.") if code else None
-            self.show_update_note()
+            if code:
+                self.update_note.setText("Update failed. See the log below.")
+                return
             if studio_code() != STUDIO_CODE and QMessageBox.question(
                     self, "PolyStudio", "PolyStudio was updated. Restart it now?") == QMessageBox.StandardButton.Yes:
                 if self.close():
                     QProcess.startDetached(sys.executable, sys.orig_argv[1:])
+                    return
+            self.check_updates()
 
+        self.update_note.setText("Updating PolyStudio…")
         self.run("git", ["-C", str(STUDIO), "pull", "--ff-only"], "Update PolyStudio", refresh=False, then=after)
 
     def add_model(self):

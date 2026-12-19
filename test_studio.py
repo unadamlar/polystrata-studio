@@ -62,7 +62,7 @@ class StudioTest(unittest.TestCase):
                   mock.patch.object(QMessageBox, "question", lambda *a, **k: self.answers.pop(0) if self.answers else Yes),
                   mock.patch.object(QMessageBox, "warning", lambda *a, **k: None),
                   mock.patch.object(I, "free_gb", lambda path: 1000),          # the 90 GB test sizes fit on any disk
-                  mock.patch.object(M, "count_updates", lambda d: 0)):        # no git fetch from GitHub
+                  mock.patch.object(M, "studio_changes", lambda: "")):        # no git fetch from GitHub
             p.start()
             self.addCleanup(p.stop)
         self.w = M.Manager()
@@ -263,8 +263,8 @@ class StudioTest(unittest.TestCase):
         first, c = self.w.selected()
         original = first.read_bytes()
         second = self.other_model({**c, "args": c["args"] + ["--max-context", "128000"]})
-        self.assertEqual((self.w.models.count(), self.w.profile.count()), (1, 3))
-        self.assertEqual(self.w.profile.itemData(2), "llama.cpp")
+        self.assertEqual((self.w.models.count(), self.w.profile.count()), (1, 2))
+        self.assertEqual(self.w.add_runtime.text(), "Add llama.cpp settings")
         self.assertEqual(self.w.profile.currentText(), "PolyStrata · 128,000 tokens")
         self.row.set("2048")
         self.answers[:] = [No]
@@ -442,15 +442,39 @@ class StudioTest(unittest.TestCase):
         self.assertIsNone(d.selected())
         self.assertEqual(d.families.item(1).text(), next(iter(I.FEATURED.values())))
 
+    def test_app_check_shows_changes_before_install_and_can_retry(self):
+        w = self.w
+        w.nav[3].click()
+        with mock.patch.object(w, "run") as run:
+            w.show_updates(OSError())
+            self.assertTrue(w.update_btn.isHidden())
+            self.assertEqual(w.check_btn.text(), "Retry check")
+            with mock.patch.object(w.background, "run") as check, mock.patch.object(M, "STUDIO", SANDBOX):
+                (SANDBOX / ".git").mkdir(exist_ok=True)
+                w.check_btn.click()
+                self.assertFalse(w.check_btn.isEnabled())
+                check.call_args.args[1]("First change\nSecond change")
+            self.assertTrue(w.update_btn.isEnabled())
+            self.assertFalse(w.update_btn.isHidden())
+            self.assertEqual(w.changes.toPlainText(), "First change\nSecond change")
+            w.show_updates("")
+            self.assertTrue(w.update_btn.isHidden())
+            self.assertTrue(w.changes.isHidden())
+            self.assertTrue(w.available.isHidden())
+            run.assert_not_called()
+
     def test_updates_are_independent_and_polystrata_setup_leaves_llama_running(self):
         w = self.w
         self.running()
         w.srv["runtime"] = "llama.cpp"
+        w.nav[3].click()
+        w.show_updates("One change")
+        self.assertFalse(w.choose_server.isEnabled())
+        self.assertFalse(w.poly_folder.isEnabled())
         with mock.patch.object(w, "run") as run, mock.patch.object(w, "stop_server") as stop:
             w.update_btn.click()
             self.assertEqual(run.call_args.args[:2], ("git", ["-C", str(M.STUDIO), "pull", "--ff-only"]))
-            w.engine_menu()
-            next(a for a in w.engine_btn.menu().actions() if a.text() == "Update PolyStrata").trigger()
+            w.poly_update.click()
             self.assertEqual(run.call_args.args[:2], ("setup", ["--update"]))
             stop.assert_not_called()
 
@@ -462,7 +486,16 @@ class StudioTest(unittest.TestCase):
         self.addCleanup(profile.unlink, missing_ok=True)
         self.w.refresh_models()
         self.assertIs(self.w.cards[poly], self.w.cards[profile])
-        self.w.choose_config(profile)
+        self.assertTrue(self.w.add_runtime.isHidden())
+        self.assertTrue(self.w.profile.isHidden())
+        self.row.set("2048")
+        self.answers[:] = [No, Yes]
+        self.w.runtime_buttons["llama.cpp"].click()
+        self.assertTrue(self.w.runtime_buttons["PolyStrata"].isChecked())
+        self.assertFalse(self.w.runtime_buttons["llama.cpp"].isChecked())
+        self.assertEqual(self.row.get(), "2048")
+        self.w.runtime_buttons["llama.cpp"].click()
+        self.assertEqual(self.w.cur, profile)
         self.assertTrue(self.w.only_off_rec.isHidden())
         self.assertTrue(self.w.advanced.isHidden())
         self.assertIn("llama.cpp", self.w.settings_title.text())
@@ -470,7 +503,11 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(any(row.is_changed() for row in self.w.rows.values()))
         self.assertNotEqual(self.w.preset_folder(), M.PRESETS)
         self.assertFalse(self.w.no_match.isVisibleTo(self.w.settings_w))
-        self.w.choose_config(poly)
+        self.running()
+        self.w.srv["runtime"] = "llama.cpp"
+        self.w.runtime_buttons["PolyStrata"].click()
+        self.assertEqual(self.w.start_btn.text(), "Switch runtime")
+        self.assertEqual(self.w.srv["loaded"], profile)
         self.assertTrue(self.w.only_off_rec.isChecked())
         self.assertEqual(poly.read_bytes(), saved)
 
@@ -498,7 +535,10 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(self.w.start_btn.isEnabled())
         self.assertTrue(self.w.stop_btn.isEnabled())
         self.assertFalse(self.w.update_btn.isEnabled())     # updates and engine switches wait
-        self.assertFalse(self.w.engine_btn.isEnabled())
+        self.assertFalse(self.w.poly_update.isEnabled())
+        self.assertFalse(self.w.choose_server.isEnabled())
+        self.assertTrue(self.w.nav[3].isEnabled())
+        self.assertFalse(self.w.runtime_note.isHidden())
         self.assertFalse(self.w.pictures.isEnabled())
         self.assertFalse(self.w.benchmarks.run.isEnabled())
         self.assertIn("downloads", self.w.benchmarks.status.text())

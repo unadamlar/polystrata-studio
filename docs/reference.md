@@ -4,11 +4,11 @@ Details behind the [README](../README.md).
 
 ## Models
 
-Choose a configuration below the model list to edit its settings or start it. Use **Add llama.cpp configuration…** or **Add PolyStrata configuration…** to run the same GGUF with a second runtime. Each runtime must support the model architecture and quantization.
+In **My models**, choose a runtime under the model name. **Add llama.cpp settings** or **Add PolyStrata settings** lets a second runtime use the same GGUF. If a model is already running, choose **Switch runtime** to start it with your selection. Each runtime must support the model architecture and quantization.
 
 ### llama.cpp
 
-Use **Runtimes → Choose llama-server…** if the executable is outside your PATH. Keep the libraries from the same release alongside the executable. To update, extract a newer build and select its server. The Studio update button leaves llama.cpp alone.
+Use **Runtimes & updates → Choose llama-server…** if the executable is outside your PATH. Keep the libraries from the same release alongside the executable. To update, extract a newer build and select its server. The Studio update button leaves llama.cpp alone.
 
 New llama.cpp configurations use `127.0.0.1:8081` by default. For vision models, select a matching local mmproj file under **Pictures**. Settings live under `$XDG_CONFIG_HOME/polystudio/llama.cpp/` on Linux, separate from the model files. If you have an older PolyStrata Studio installation, your PolyStrata settings, model order and benchmark history stay in place.
 
@@ -37,7 +37,7 @@ The optional **Uncensored · Community uploads** list searches Hugging Face for 
 
 - Click a family heading to collapse or expand it. Drag the heading to move the whole family, even when collapsed.
 - Drag a model within its family to reorder it. Dragging it over another family moves the outlined group. The orange line marks the drop position. Studio remembers the order and collapsed families.
-- Configurations that use the same model files share one row. Choose the configuration below the list to edit or start it. Removing one leaves the others intact.
+- Configurations that use the same model files share one row. If a runtime has several configurations, choose one below the runtime selector. Removing one leaves the others intact.
 - Right-click a model for start, stop, chat, folder, copying paths, choosing its configuration and removing it.
 
 ### Run models
@@ -112,7 +112,7 @@ Expand a summary to see the individual runs behind each median.
 
 Studio can download its own copy of PolyStrata from GitHub on demand. It clones the repository into a folder you pick, then runs PolyStrata's own setup check, which also prepares its Python environment. If git or Python's venv module is missing, the app shows the command that installs it on your distro.
 
-To switch installations, stop the server and open **Runtimes** in the sidebar: pick an installation, browse for an existing checkout or install a Studio-managed copy. Each has its own engine, Python environment and model settings.
+To switch installations, stop the server and open **Runtimes & updates** in the sidebar: pick an installation, browse for an existing checkout or install a Studio-managed copy. Each has its own engine, Python environment and model settings.
 
 PolyStudio reuses existing model folders. New installations without an existing location default to `~/PolyStudio/models/`. Under **Download models → Reuse in PolyStrata**, pick a GGUF from the other installation to create local settings without copying or downloading the model. Studio shows this menu when it finds complete GGUFs you haven't added yet. Leave the files in place so both installations can use them.
 
@@ -124,13 +124,15 @@ At startup, Studio checks these locations in order:
 4. `~/PolyStrata`, `~/polystrata`, `~/models/PolyStrata` and `~/.local/share/PolyStrata`
 5. The Studio-managed copy
 
-If none is found, Studio opens without PolyStrata. You can add it later under **Runtimes**.
+If none is found, Studio opens without PolyStrata. You can add it later under **Runtimes & updates**.
 
 ## Updates
 
-- **Update PolyStudio** updates only the desktop app. Git checkouts check for changes hourly and offer a restart after an update.
-- **Runtimes → Get or update llama.cpp** opens the releases page. Extract a build and select its executable with **Choose llama-server…**.
-- **Runtimes → Update PolyStrata** updates the selected PolyStrata installation separately.
+Open **Runtimes & updates** in the sidebar.
+
+- **llama.cpp** — Open **View releases on GitHub**, extract a build and select its executable with **Choose llama-server…**.
+- **PolyStrata** — **Update PolyStrata** updates the installation shown. If a PolyStrata model is running, Studio asks before stopping it.
+- **PolyStudio** — For a downloaded release, quit PolyStudio and install the new release. Git checkouts check for app updates hourly. Choose **Check for app updates** to check now. When changes are available, review the list and choose **Update PolyStudio** to install them. Studio offers to restart if the app code changed.
 
 ## Internals
 

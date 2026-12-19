@@ -2695,8 +2695,12 @@ class Manager(QWidget):
         if src and p and p != loaded and loaded in self.cards[p].paths:
             self.start_btn.setText("Switch runtime" if is_llama(c) != is_llama(self.by_name(loaded.name)[1])
                                    else "Switch configuration")
-        self.start_btn.setEnabled(bool(c) and not problems(c) and not busy)
-        self.start_btn.setToolTip("\n".join(problems(c)) if c else "")
+        issues = problems(c) if c else []
+        show_stop = bool(src) and (p == loaded or not loaded or not c or bool(issues))
+        self.start_btn.setVisible(not show_stop)
+        self.stop_btn.setVisible(show_stop)
+        self.start_btn.setEnabled(bool(c) and not issues and not busy)
+        self.start_btn.setToolTip("\n".join(issues))
         self.stop_btn.setEnabled(bool(src) and not busy)
         self.chat_btn.setEnabled(bool(self.srv.get("health")))
         self.flush_btn.setVisible(bool(self.srv.get("can_flush")))

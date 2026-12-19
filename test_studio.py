@@ -280,9 +280,13 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(M.by_flag(json.loads(second.read_text())["args"])["--prompt-batch"][-1], "2048")
 
     def test_running_model_shows_restart_until_restarted(self):
+        self.assertFalse(self.w.start_btn.isHidden())
+        self.assertTrue(self.w.stop_btn.isHidden())
         self.running()
         self.w.srv["since"] = time.time() + 5           # started after the config was last written
         self.w.update_buttons()
+        self.assertTrue(self.w.start_btn.isHidden())
+        self.assertFalse(self.w.stop_btn.isHidden())
         self.assertTrue(self.w.restart_box.isHidden())
         self.row.set("3333")
         self.assertFalse(self.w.restart_box.isHidden())
@@ -760,6 +764,8 @@ class StudioTest(unittest.TestCase):
         self.w.srv["runtime"] = "llama.cpp"
         self.w.runtime_buttons["PolyStrata"].click()
         self.assertEqual(self.w.start_btn.text(), "Switch runtime")
+        self.assertFalse(self.w.start_btn.isHidden())
+        self.assertTrue(self.w.stop_btn.isHidden())
         self.assertEqual(self.w.srv["loaded"], profile)
         self.assertTrue(self.w.only_off_rec.isChecked())
         self.assertEqual(poly.read_bytes(), saved)

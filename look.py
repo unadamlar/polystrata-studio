@@ -65,8 +65,6 @@ def style():
             f'<svg xmlns="http://www.w3.org/2000/svg" width="31" height="18">'
             f'<rect width="31" height="18" rx="9" fill="{fill}"/>'
             f'<circle cx="{x}" cy="9" r="6" fill="{knob}"/></svg>')
-    (cache / "tick.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12">'
-                                    '<path d="M2 6l3 3 5-6" fill="none" stroke="#181a1b" stroke-width="2"/></svg>')
     (cache / "arrow.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12">'
                                      '<path d="M2 4l4 4 4-4" fill="none" stroke="#b6b9b9" stroke-width="1.5"/></svg>')
     for direction, points in (("down", "1 1.5 6 6.5 11 1.5"), ("up", "1 6.5 6 1.5 11 6.5")):
@@ -159,15 +157,17 @@ QToolButton#info:hover, QToolButton#reset:hover, QToolButton#info:focus, QToolBu
 QToolButton#section { color: #f3f1ec; font-weight: 650; font-size: 10.5pt; padding: 6px 0; }
 QPushButton:focus { border-color: ACCENT; }
 QToolButton:focus, QPushButton#flat:focus, QPushButton#nav:focus, QPushButton#family:focus { color: #ffab80; }
-QCheckBox#filter::indicator:focus { border-color: ACCENT; }
+QPushButton#filter { font-size: 9pt; margin: 4px; padding: 3px 9px;
+    background: #2b2d2e; border-color: #3b3e40; color: #c6c8c9; }
+QPushButton#filter:hover { background: #383b3d; border-color: #55595b; color: white; }
+QPushButton#filter:checked { background: #493126; border-color: #855035; color: #ffab80; }
+QPushButton#filter:checked:hover { background: #5a3929; border-color: #b66b45; }
+QPushButton#filter:focus { border-color: ACCENT; }
+QFrame#filterDivider { background: #494c4e; }
 QCheckBox { spacing: 7px; }
 QCheckBox::indicator { width: 31px; height: 18px; }
 QCheckBox::indicator:unchecked { image: url("ASSETS/switch-off.svg"); }
 QCheckBox::indicator:checked { image: url("ASSETS/switch-on.svg"); }
-QCheckBox#filter { font-size: 9pt; color: #c6c8c9; }
-QCheckBox#filter:checked { color: #ffab80; }
-QCheckBox#filter::indicator { width: 12px; height: 12px; border: 1px solid #65696c; border-radius: 3px; image: none; }
-QCheckBox#filter::indicator:checked { background: ACCENT; border-color: ACCENT; image: url("ASSETS/tick.svg"); }
 QSlider::groove:horizontal { height: 3px; background: #45494a; }
 QSlider::sub-page:horizontal { background: ACCENT; }
 QSlider::handle:horizontal { background: #eeece6; width: 14px; margin: -6px 0; border-radius: 7px; }

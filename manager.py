@@ -1196,6 +1196,15 @@ def pane(name, *layouts_or_widgets):
     return f, lay
 
 
+class FilterButton(QPushButton):
+    def __init__(self, text):
+        super().__init__(text, objectName="filter", checkable=True, focusPolicy=Qt.FocusPolicy.TabFocus,
+                         cursor=Qt.CursorShape.PointingHandCursor)
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)  # Include the transparent margin.
+
+
 class Manager(QWidget):
     def __init__(self, benchmarks=None):
         super().__init__(objectName="root")
@@ -1399,20 +1408,25 @@ class Manager(QWidget):
         self.settings_title = QLabel(objectName="title")
         settings_head.addWidget(self.settings_title, 1)
         settings_head.addWidget(self.search, 1)
-        self.advanced = QCheckBox("Advanced")
-        self.only_changed = QCheckBox("Changed")
+        self.advanced = FilterButton("Advanced")
+        self.only_changed = FilterButton("Changed")
         self.only_changed.setToolTip("Show settings that differ from their defaults, including saved values.")
         self.off_count = 0
-        self.only_off_rec = QCheckBox("Not recommended")
+        self.only_off_rec = FilterButton("Not recommended")
         self.only_off_rec.setToolTip("Compare this configuration with the suggested settings for this model.")
-        self.describe = QCheckBox("Descriptions")
-        for w in (self.search, self.advanced, self.only_changed, self.only_off_rec):
-            (w.textChanged if w is self.search else w.toggled).connect(self.refilter)
+        self.describe = FilterButton("Descriptions")
+        self.search.textChanged.connect(self.refilter)
         toggles = QHBoxLayout()
-        toggles.setSpacing(12)
-        for w in (self.advanced, self.only_changed, self.only_off_rec, self.describe):
-            w.setObjectName("filter")
+        toggles.setSpacing(0)
+        for w in (self.advanced, self.only_changed, self.only_off_rec):
+            w.toggled.connect(self.refilter)
             toggles.addWidget(w)
+        self.filter_divider = QFrame(objectName="filterDivider")
+        self.filter_divider.setFixedSize(1, 18)
+        toggles.addSpacing(6)
+        toggles.addWidget(self.filter_divider)
+        toggles.addSpacing(6)
+        toggles.addWidget(self.describe)
         toggles.addStretch()
         self.summary = QLabel(objectName="muted", wordWrap=True)
         initial = context(None)
@@ -1652,7 +1666,8 @@ class Manager(QWidget):
             if other is not None:
                 self.other.setPlainText(other)
         self.benchmarks.set_models([(p, f"{label_of(p, c)}  ·  {c.get('runtime', 'PolyStrata')}") for p, c in self.cfgs])
-        for w in (self.search, self.describe, self.only_changed, self.presets_btn, self.revert_btn, self.save_btn):
+        for w in (self.search, self.only_changed, self.filter_divider, self.describe,
+                  self.presets_btn, self.revert_btn, self.save_btn):
             w.setVisible(bool(self.cfgs))
         if not self.cfgs:
             self.settings_title.setText("Add a model")
@@ -1961,7 +1976,7 @@ class Manager(QWidget):
         if empty:
             message = "No setting matches these filters."
             if off:
-                message = ("Other filters hide the differences. Clear the search or untick Changed."
+                message = ("Other filters hide the differences. Clear the search or turn off Changed."
                            if self.off_count else "Your settings match all recommended values for this model.")
             self.no_match.setText(message)
         self.no_match.setVisible(empty)

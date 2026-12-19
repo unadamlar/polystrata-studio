@@ -175,7 +175,6 @@ QTabBar::tab { background: transparent; color: #a4a7a9; padding: 9px 12px; borde
 QTabBar::tab:selected { color: #f4f2ee; border-bottom: 2px solid ACCENT; }
 QTabBar::tab:hover:!selected { color: white; }
 QFrame#problem, QLabel#problemtext { background: #412424; border-left: 3px solid RED; padding: 9px; }
-QFrame#recbox { border-left: 3px solid ACCENT; background: #2b2826; }
 QFrame#restartbox { background: #382f22; border-left: 3px solid AMBER; }
 QTreeWidget { background: #17191a; border: 1px solid #343638; outline: none; }
 QTreeWidget::item { padding: 4px 5px; border: none; }
@@ -184,7 +183,6 @@ QTreeWidget::item:selected { background: #493126; color: white; }
 QHeaderView::section { background: #252728; color: #c0c3c4; border: none; border-bottom: 1px solid #37393a;
     padding: 7px 8px; font-size: 9pt; font-weight: 600; }
 QScrollArea { border: none; background: transparent; }
-QScrollArea#why { border-left: 3px solid ACCENT; background: #2b2826; }
 QLabel#whyText { color: #d3d1cb; padding: 6px 10px; font-size: 9pt; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle { background: #505456; border-radius: 3px; min-height: 30px; min-width: 30px; }

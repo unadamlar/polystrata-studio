@@ -598,3 +598,48 @@ section(
 SETUP_FLAGS = {"--model", "--expert-profile"}        # written by setup; shown, not edited
 NOT_SHOWN = ("Use Other engine flags for multi-GPU and NUMA options, control vectors, model-specific overrides "
              "and flags missing from this list.")
+
+
+# ---- llama.cpp: a short settings list; PolyStrata's flags and recommendations do not apply
+LLAMA_SECTIONS = []
+
+
+def llama_section(title, *settings):
+    LLAMA_SECTIONS.append((title, list(settings)))
+
+
+llama_section(
+    "Context and GPU",
+    Setting("--ctx-size", "Context size", "int", "8192 tokens",
+            "The longest conversation the model can hold, in tokens. Larger contexts use more memory."),
+    Setting("--gpu-layers", "GPU layers", "text", "auto",
+            "How many model layers to offload to the GPU. Enter auto to let llama.cpp choose, or a whole number "
+            "(0 keeps every layer on the CPU)."),
+    Setting("--threads", "CPU threads", "int", "CPU default",
+            "CPU threads used for generation. Leave blank to let llama.cpp choose."),
+)
+
+llama_section(
+    "Prompt processing",
+    Setting("--batch-size", "Batch size", "int", "2048",
+            "Prompt tokens processed per batch. Larger batches can be faster but use more memory."),
+    Setting("--ubatch-size", "Microbatch size", "int", "512",
+            "Prompt tokens processed in one micro-batch. Keep it no larger than the batch size."),
+    Setting("--flash-attn", "Flash attention", "choice", "auto",
+            "Use flash attention to reduce memory use and speed up long contexts. auto lets llama.cpp decide.",
+            choices=("auto", "on", "off")),
+)
+
+llama_section(
+    "Pictures",
+    Setting("--mmproj", "Vision projector (mmproj)", "text", "none",
+            "Optional path to a local multimodal projector (.gguf) file for picture input. "
+            "No file is downloaded automatically."),
+)
+
+llama_section(
+    "Server",
+    Setting("cfg:port", "Port", "int", "8081",
+            "Where the server listens on this machine: apps connect to http://127.0.0.1:PORT/v1. Change it only if "
+            "another program uses the port, and then update your chat apps too."),
+)

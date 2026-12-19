@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 import installer as I  # noqa: E402
+import llamacpp  # noqa: E402
 import manager as M  # noqa: E402
 
 assert M.UNIT == "polystrata-test" and M.ROOT == ROOT
@@ -262,8 +263,9 @@ class StudioTest(unittest.TestCase):
         first, c = self.w.selected()
         original = first.read_bytes()
         second = self.other_model({**c, "args": c["args"] + ["--max-context", "128000"]})
-        self.assertEqual((self.w.models.count(), self.w.profile.count()), (1, 2))
-        self.assertEqual(self.w.profile.currentText(), "128,000 tokens")
+        self.assertEqual((self.w.models.count(), self.w.profile.count()), (1, 3))
+        self.assertEqual(self.w.profile.itemData(2), "llama.cpp")
+        self.assertEqual(self.w.profile.currentText(), "PolyStrata · 128,000 tokens")
         self.row.set("2048")
         self.answers[:] = [No]
         self.w.choose_config(first)
@@ -339,6 +341,144 @@ class StudioTest(unittest.TestCase):
         os.utime(term / "setup.py", (1, 1))
         self.assertEqual(M.vision_tables(str(term))["gpu_gb"], 8)
 
+    def test_llamacpp_profile_registration_is_stable_and_separate(self):
+        gguf = SANDBOX / "llama-test.gguf"
+        gguf.touch()
+        exe = SANDBOX / "llama-server"
+        exe.touch()
+        exe.chmod(0o755)
+        with mock.patch.object(llamacpp, "executable", return_value=str(exe)):
+            profile = llamacpp.register(gguf)
+            self.addCleanup(profile.unlink, missing_ok=True)
+            self.assertIn(SANDBOX, profile.parents)
+            self.assertNotIn(ROOT, profile.parents)
+            cfg = json.loads(profile.read_text())
+            self.assertEqual(cfg["runtime"], "llama.cpp")
+            self.assertEqual((cfg["exe"], cfg["port"], cfg["host"]), (str(exe), 8081, "127.0.0.1"))
+            args = cfg["args"]
+            self.assertEqual(args[:2], ["--model", str(gguf.resolve())])
+            self.assertEqual(args[args.index("--ctx-size") + 1], "8192")
+            self.assertEqual(args[args.index("--gpu-layers") + 1], "auto")
+            alias = cfg["model_name"]
+            self.assertTrue(alias)
+            cfg["display_name"] = "My local model"
+            args[args.index("--ctx-size") + 1] = "4096"
+            args.extend(["--threads", "3"])
+            profile.write_text(json.dumps(cfg))
+            again = llamacpp.register(gguf)
+            self.assertEqual(again, profile)
+            saved = json.loads(profile.read_text())
+            self.assertEqual(saved["model_name"], alias)
+            self.assertEqual(saved["display_name"], "My local model")
+            self.assertEqual(saved["args"][saved["args"].index("--ctx-size") + 1], "4096")
+            self.assertEqual(saved["args"][saved["args"].index("--threads") + 1], "3")
+            poly = M.configs()
+            self.assertNotIn(profile, [p for p, _ in poly])
+            self.assertTrue(all(c.get("runtime") != "llama.cpp" for _, c in poly))
+
+    @mock.patch.object(M, "ready", lambda port: False)
+    def test_llamacpp_launch_command_uses_alias_port_model_and_localhost(self):
+        gguf = SANDBOX / "llama-launch.gguf"
+        gguf.touch()
+        exe = SANDBOX / "llama-launch-server"
+        exe.touch()
+        exe.chmod(0o755)
+        with mock.patch.object(llamacpp, "executable", return_value=str(exe)):
+            profile = llamacpp.register(gguf)
+            self.addCleanup(profile.unlink, missing_ok=True)
+            cfg = json.loads(profile.read_text())
+            self.w.refresh_models()
+            self.w.choose_config(profile)
+            self.assertEqual(self.w.selected()[0], profile)
+            self.w.start()
+        self.assertEqual(len(self.starts), 1)
+        cmd = [str(x) for x in self.starts[0]]
+        for flag in ("--model", "--alias", "--port", "--host"):
+            self.assertIn(flag, cmd)
+        self.assertEqual(cmd[cmd.index("--model") + 1], str(gguf.resolve()))
+        self.assertEqual(cmd[cmd.index("--alias") + 1], cfg["model_name"])
+        self.assertEqual(cmd[cmd.index("--port") + 1], "8081")
+        self.assertIn(cmd[cmd.index("--host") + 1], ("127.0.0.1", "localhost"))
+        self.assertNotIn("0.0.0.0", cmd)
+
+    def test_featured_download_without_polystrata_only_uses_complete_model_shards(self):
+        d = self.w.discover
+        d.ps_installed = False
+        d.background.run = lambda fn, then: None
+        d.loaded({"cards": []}, True)
+        d.families.setCurrentRow(1)
+        repo = next(iter(I.FEATURED))
+        files = ["Model-Q4_K_M-00001-of-00002.gguf", "Model-Q4_K_M-00002-of-00002.gguf",
+                 "Model-Q8_0-00001-of-00002.gguf", "mmproj-f16.gguf", "mtp-Q4_K_M.gguf"]
+        d.show_variants(repo, d.info, {"siblings": [{"rfilename": f, "size": 1000} for f in files]})
+        self.assertEqual(d.sizes.topLevelItemCount(), 1)
+        self.assertEqual([f[0] for f in d.selected()["files"]], files[:2])
+        self.assertEqual(d.runtime.currentData(), "llama.cpp")
+
+    def test_catalog_does_not_replace_a_hugging_face_selection_or_hide_its_repo(self):
+        d = self.w.discover
+        d.background.run = lambda fn, then: None
+        d.search.setText("Example")
+        d.search_timer.stop()
+        repo = "owner/Example-GGUF"
+        def finish_search(fn, then):
+            then([{"id": repo}])
+        d.background.run = finish_search
+        d.search_hub()
+        d.background.run = lambda fn, then: None
+        d.families.setCurrentRow(d.hub_end - 1)
+        d.show_variants(repo, d.info, {"siblings": [{"rfilename": f"Example-{q}.gguf", "size": 1000}
+                                                   for q in ("Q4_K_M", "Q8_0")]})
+        d.runtime.setCurrentIndex(d.runtime.findData("llama.cpp"))
+        d.sizes.setCurrentItem(d.sizes.topLevelItem(1))
+        family = {"family": "example", "title": "Example", "experimental": False,
+                  "sizes": [{"model": "Q4", "repo": repo, "installed": False, "on_this_pc": "fits"}]}
+        d.loaded({"families": [family], "recommendation": {"family": "example", "model": "Q4"}}, False)
+        self.assertEqual(d.selected()["repo"], repo)
+        self.assertEqual(d.selected()["model"], "Q8_0")
+        self.assertEqual(d.runtime.currentData(), "llama.cpp")
+        self.assertTrue(d.why_btn.isHidden())
+        d.search.clear()
+        self.assertIsNone(d.selected())
+        self.assertEqual(d.families.item(1).text(), next(iter(I.FEATURED.values())))
+
+    def test_updates_are_independent_and_polystrata_setup_leaves_llama_running(self):
+        w = self.w
+        self.running()
+        w.srv["runtime"] = "llama.cpp"
+        with mock.patch.object(w, "run") as run, mock.patch.object(w, "stop_server") as stop:
+            w.update_btn.click()
+            self.assertEqual(run.call_args.args[:2], ("git", ["-C", str(M.STUDIO), "pull", "--ff-only"]))
+            w.engine_menu()
+            next(a for a in w.engine_btn.menu().actions() if a.text() == "Update PolyStrata").trigger()
+            self.assertEqual(run.call_args.args[:2], ("setup", ["--update"]))
+            stop.assert_not_called()
+
+    def test_shared_gguf_switches_settings_without_changing_polystrata(self):
+        poly, c = self.w.selected()
+        saved = poly.read_bytes()
+        self.w.only_off_rec.setChecked(True)
+        profile = llamacpp.register(M.model_path(c))
+        self.addCleanup(profile.unlink, missing_ok=True)
+        self.w.refresh_models()
+        self.assertIs(self.w.cards[poly], self.w.cards[profile])
+        self.w.choose_config(profile)
+        self.assertTrue(self.w.only_off_rec.isHidden())
+        self.assertTrue(self.w.advanced.isHidden())
+        self.assertIn("llama.cpp", self.w.settings_title.text())
+        self.assertIn("llama.cpp", self.w.benchmarks.model.currentText())
+        self.assertFalse(any(row.is_changed() for row in self.w.rows.values()))
+        self.assertNotEqual(self.w.preset_folder(), M.PRESETS)
+        self.assertFalse(self.w.no_match.isVisibleTo(self.w.settings_w))
+        self.w.choose_config(poly)
+        self.assertTrue(self.w.only_off_rec.isChecked())
+        self.assertEqual(poly.read_bytes(), saved)
+
+    def test_llamacpp_reports_loaded_context_only_for_the_selected_model(self):
+        props = {"model_alias": "one", "default_generation_settings": {"n_ctx": 128}, "build_info": "b123"}
+        self.assertIsNone(llamacpp.health(props, {"model_name": "two"}))
+        status = llamacpp.health(props, {"model_name": "one"})
+        self.assertEqual((status["max_context"], status["build_info"]), (128, "b123"))
 
     def test_downloads_run_side_by_side_and_the_rest_stays_usable(self):
         d = self.w.discover
@@ -405,13 +545,13 @@ class StudioTest(unittest.TestCase):
                               "on_this_pc": "fits", "installed": False, "repo": "ukisai/Swift-1.5-GGUF"}, "")
                 for m, gb in (("IQ2_XS", 68.0), ("Q4_K_M", 90.1))]
         d.sizes.setCurrentItem(rows[0])
-        self.assertTrue(d.download.isEnabled() and d.download.text() == "Download and install")
+        self.assertTrue(d.download.isEnabled() and d.download.text() == "Download with PolyStrata")
         d.start_run(d.key_of(d.selected()), "Swift 1.5 · IQ2_XS", lambda run: setattr(run, "fetching", True))
         self.assertFalse(d.download.isEnabled())
         self.assertEqual(d.download.text(), "Downloading…")
         d.sizes.setCurrentItem(rows[1])                     # another size starts alongside it
         self.assertTrue(d.download.isEnabled())
-        self.assertEqual(d.download.text(), "Download and install")
+        self.assertEqual(d.download.text(), "Download with PolyStrata")
         d.sizes.setCurrentItem(rows[0])
         self.assertEqual(d.download.text(), "Downloading…")
 

@@ -93,7 +93,8 @@ exec "$PWD/python/bin/python3.12" -I -B "$PWD/manager.py"
 def linux():
     output = DIST / "PolyStudio-Linux.tar.gz"
     with tarfile.open(output, "w:gz") as archive:
-        for name in [*FILES, "install.sh", "README.md", "docs/reference.md"]:
+        for name in [*FILES, "install.sh", "README.md", "docs/reference.md",
+                     "screenshots/main.png", "screenshots/benchmarks.png"]:
             archive.add(ROOT / name, f"PolyStudio/{name}")
     return output
 

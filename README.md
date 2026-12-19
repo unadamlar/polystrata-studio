@@ -2,6 +2,8 @@
 
 PolyStudio is a desktop app for running and benchmarking local GGUF models. Use [llama.cpp](https://github.com/ggml-org/llama.cpp), [PolyStrata](https://github.com/simplexai-labs/PolyStrata) or both. You can compare the two runtimes on one model file and keep separate settings for each.
 
+![Qwen3 running in PolyStudio with model details and llama.cpp settings](screenshots/main.png)
+
 ## Install
 
 [Download the latest release](https://github.com/unadamlar/polystudio/releases/latest) for your computer.
@@ -29,6 +31,8 @@ Use **Stop** when you’re done. Closing the window can leave the model running.
 In **Benchmarks**, choose a model and runtime, then run **Short**, **Long** or **Both**. PolyStudio warms up the model and reports median prompt processing and generation speeds across three runs by default.
 
 To compare runtimes, add settings for the second runtime under **My models**. Run the same benchmark with the same context length and compare the results in your local history.
+
+![Benchmark results for short and long prompts with three runs each](screenshots/benchmarks.png)
 
 ## Updates
 

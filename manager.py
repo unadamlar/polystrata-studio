@@ -2744,6 +2744,13 @@ class Manager(QWidget):
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self.append_output)
         self.proc.finished.connect(lambda code, _s: self.done(title, code, refresh, then))
+
+        def failed(error):
+            if error == QProcess.ProcessError.FailedToStart:
+                self.setup_log.appendPlainText(self.proc.errorString())
+                self.done(title, -1, refresh, then)
+
+        self.proc.errorOccurred.connect(failed)
         if program == "setup":
             start_setup(self.proc, ROOT, *args)
         else:
@@ -2857,6 +2864,7 @@ class Manager(QWidget):
         layout.addWidget(self.llama_run)
 
         self.poly_update = QPushButton("Update PolyStrata")
+        self.poly_retry = False
         self.poly_update.clicked.connect(self.update_polystrata)
         self.poly_folder = QPushButton("Choose PolyStrata folder…")
 
@@ -2868,7 +2876,7 @@ class Manager(QWidget):
         self.poly_install.clicked.connect(self.install_managed)
         managed = managed_root()
         self.poly_install.setVisible(not managed or not is_install(managed))
-        self.poly_update.setVisible(installed)
+        self.poly_update.hide()
         roots = list(installations())
         if len(roots) > 1:
             self.poly_folder.setText("Switch installation")
@@ -3004,6 +3012,7 @@ class Manager(QWidget):
         if not is_install(ROOT) or "poly" in self.runtime_checks:
             return
         self.runtime_checks.add("poly")
+        self.poly_update.hide()
         self.poly_latest = None
         self.poly_versions.setText(self.poly_tested)
         self.poly_status.setText("Checking…")
@@ -3023,7 +3032,10 @@ class Manager(QWidget):
                     if self.poly_latest:
                         latest = self.poly_latest if self.poly_latest.startswith("v") else f"commit {self.poly_latest[:9]}"
                         self.poly_versions.setText(f"{self.poly_tested}      Latest · {latest}")
+                if self.poly_retry:
+                    status = "Update incomplete · See Activity"
                 update_status(self.poly_status, local, status)
+                self.poly_update.setVisible(self.poly_retry or status.startswith("Update available"))
                 self.update_buttons()
 
             self.background.run(lambda: updates.poly_status(root), checked)
@@ -3086,7 +3098,8 @@ class Manager(QWidget):
         build = self.llama_target.currentData()
         choices = self.llama_choices[build]
         exe = llamacpp.executable()
-        labels = [f"{name}  ·  {asset['size'] / 1e6:.0f} MB" for name, asset in choices.items()]
+        labels = [f"{name}  ·  {(a['size'] + a.get('cudart', {}).get('size', 0)) / 1e6:.0f} MB"
+                  for name, a in choices.items()]
         dialog = QInputDialog(self)
         dialog.finished.connect(dialog.deleteLater)
         dialog.setWindowTitle(self.llama_update.text().rstrip("…"))
@@ -3211,7 +3224,7 @@ class Manager(QWidget):
         def installed(version):
             self.app_version = version or "Version unknown"
             update_status(self.app_status, self.app_version, "Checking…")
-            check = studio_changes if commits else lambda: updates.studio_release(version, checkout)
+            check = studio_changes if commits else lambda: updates.studio_release(version, STUDIO if checkout else None)
             self.background.run(check, self.show_updates)
 
         self.background.run(lambda: updates.version(STUDIO), installed)
@@ -3244,8 +3257,10 @@ class Manager(QWidget):
         running = self.srv.get("loaded") if self.srv.get("runtime") != "llama.cpp" else None
 
         def after(code):
+            kept_engine = "strata-poly was NOT updated" in self.setup_log.toPlainText()
+            self.poly_retry = bool(code or kept_engine)
             self.check_poly()
-            if not code and "strata-poly was NOT updated" in self.setup_log.toPlainText():
+            if not code and kept_engine:
                 QMessageBox.information(self, "PolyStudio", "PolyStrata kept the previous engine. See Activity for details.")
             if running and not code:
                 self.refresh_models()
@@ -3300,7 +3315,7 @@ class Manager(QWidget):
             if asset:
                 return self.download_studio(tag, asset)
             ref = f"refs/tags/{tag}"
-            args.extend(["--no-rebase", f"https://github.com/{updates.STUDIO_REPO}.git", f"{ref}:{ref}"])
+            args.extend(["--no-rebase", updates.STUDIO_GIT, f"{ref}:{ref}"])
 
         def after(code):
             if code:
@@ -3377,6 +3392,10 @@ class Manager(QWidget):
         return True
 
     def closeEvent(self, e):
+        if self.proc:
+            QMessageBox.information(self, "PolyStudio", "Wait for the update or setup to finish before closing.")
+            e.ignore()
+            return
         active = [run for run in (self.pictures_run, self.llama_run, self.studio_run, *self.discover.runs.values()) if run.running()]
         if active:
             n = len(active)

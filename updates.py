@@ -17,6 +17,7 @@ from pathlib import Path
 from installer import NO_WINDOW
 
 STUDIO_REPO = "unadamlar/polystudio"
+STUDIO_GIT = f"https://github.com/{STUDIO_REPO}.git"
 LLAMA_REPO = "ggml-org/llama.cpp"
 TESTED_LLAMA = 13512
 LLAMA_TEST_SCOPE = "Linux CPU and CUDA"
@@ -44,7 +45,12 @@ def version(folder):
         return ""
 
 
-def studio_release(installed, checkout=False):
+def verified_asset(asset):
+    return bool(asset and isinstance(asset.get("size"), int) and asset["size"] > 0
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest") or ""))
+
+
+def studio_release(installed, checkout=None):
     try:
         release = github(STUDIO_REPO, "/latest")
     except urllib.error.HTTPError as e:
@@ -54,9 +60,20 @@ def studio_release(installed, checkout=False):
     tag = release["tag_name"]
     latest = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", tag)
     current = re.match(r"v?(\d+)\.(\d+)\.(\d+)(?:-|$)", installed)
-    if not latest or not current or release.get("draft") or release.get("prerelease"):
+    if not latest or release.get("draft") or release.get("prerelease"):
         return f"Latest release {tag}", None
-    if tuple(map(int, latest.groups())) <= tuple(map(int, current.groups())):
+    if not current:
+        if not checkout or not re.fullmatch(r"[a-f0-9]+", installed):
+            return f"Latest release {tag}", None
+        # Older clones may predate the first release or have no local tags.
+        ref = f"refs/tags/{tag}"
+        git(checkout, "fetch", "--no-tags", "--no-prune", STUDIO_GIT, f"{ref}:{ref}")
+        base = git(checkout, "merge-base", "HEAD", ref)
+        if base == git(checkout, "rev-parse", f"{ref}^{{commit}}"):
+            return "Up to date", None
+        if base != git(checkout, "rev-parse", "HEAD"):
+            return f"Cannot fast-forward this checkout to {tag}", None
+    elif tuple(map(int, latest.groups())) <= tuple(map(int, current.groups())):
         return "Up to date", None
     notes = (release.get("body") or "").strip()
     if checkout:
@@ -66,7 +83,7 @@ def studio_release(installed, checkout=False):
     asset = {"darwin": f"PolyStudio-macOS-{mac}.zip", "linux": "PolyStudio-Linux.tar.gz",
              "win32": "PolyStudio-Windows-x64-Setup.exe"}.get(sys.platform)
     package = next((a for a in release["assets"] if a["name"] == asset), None)
-    if not package or not re.fullmatch(r"sha256:[0-9a-f]{64}", package.get("digest") or "") or not package.get("size"):
+    if not verified_asset(package):
         return f"{tag} · No verified package for this platform", None
     return f"Update available · {tag}", (tag, package, notes)
 
@@ -211,12 +228,16 @@ def llama_packages(build, assets):
     prefix = f"llama-b{build}-bin-{system}"
     suffix = f"-{arch}" + (".zip" if system == "win" else ".tar.gz")
     choices = {}
-    for asset in assets:
-        name = asset["name"]
-        if not (name.startswith(prefix + "-") and name.endswith(suffix) and asset.get("digest")):
+    packages = {a["name"]: a for a in assets if verified_asset(a)}
+    for name, asset in packages.items():
+        if not (name.startswith(prefix + "-") and name.endswith(suffix)):
             continue
         backend = name[len(prefix):-len(suffix)].strip("-").replace("-", " ").upper()
         backend = backend or ("Metal" if system == "macos" else "CPU")
+        if "-cuda-" in name:
+            companion = "cudart-" + (name.replace(f"-b{build}", "") if system == "win" else name)
+            if companion in packages:
+                asset = {**asset, "cudart": packages[companion]}
         choices[backend] = asset
     return choices
 
@@ -253,15 +274,31 @@ def install_llama(folder, build, asset, progress, stopped):
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         archive, files = Path(temp) / name, Path(temp) / "files"
-        download(LLAMA_REPO, f"b{build}", asset, archive, progress, stopped)
-        if name.endswith(".zip"):
-            with zipfile.ZipFile(archive) as package:
-                package.extractall(files)
-        else:
-            with tarfile.open(archive) as package:
-                package.extractall(files, filter="data")
+        runtime = asset.get("cudart")
+        total = asset["size"] + (runtime["size"] if runtime else 0)
+
+        def unpack(part, dest, offset):
+            download(LLAMA_REPO, f"b{build}", part, archive, lambda n, _: progress(offset + n, total), stopped)
+            if stopped():
+                raise InterruptedError()
+            if name.endswith(".zip"):
+                with zipfile.ZipFile(archive) as package:
+                    package.extractall(dest)
+            else:
+                with tarfile.open(archive) as package:
+                    package.extractall(dest, filter="data")
+
+        unpack(asset, files, 0)
         exe = next(files.rglob("llama-server.exe" if sys.platform == "win32" else "llama-server"), None)
-        if not exe or not exe.is_file() or exe.is_symlink() or llama_build(exe) != build:
+        if not exe or not exe.is_file() or exe.is_symlink():
+            raise ValueError("The package does not contain llama-server.")
+        if runtime:
+            libs = Path(temp) / "runtime"
+            unpack(runtime, libs, asset["size"])
+            for lib in libs.rglob("*"):
+                if lib.name.startswith(("libcublas", "libcudart", "cublas", "cudart")) and (lib.is_symlink() or lib.is_file()):
+                    lib.rename(exe.parent / lib.name)
+        if llama_build(exe) != build:
             raise ValueError("The new server did not report the expected build.")
         if "-cuda-" in name or "-vulkan-" in name:
             backend = "CUDA" if "-cuda-" in name else "Vulkan"

@@ -470,6 +470,18 @@ class StudioTest(unittest.TestCase):
             self.assertNotIn("Update available", w.studio_btn.text())
             run.assert_not_called()
 
+    def test_failed_to_start_updater_releases_controls(self):
+        w = self.w
+        after = mock.Mock()
+        w.run(str(SANDBOX / "missing-git"), [], "Update PolyStudio", refresh=False, then=after)
+        for _ in range(100):
+            if not w.proc:
+                break
+            QTest.qWait(10)
+        after.assert_called_once_with(-1)
+        self.assertFalse(w.busy())
+        self.assertTrue(w.app_check_btn.isEnabled())
+
     def test_releases_are_default_and_install_without_a_browser_or_git(self):
         w = self.w
         self.assertEqual(w.channel.currentText(), "Releases")
@@ -513,12 +525,34 @@ class StudioTest(unittest.TestCase):
         w.app_version = "v1.0.0"
         release = {"tag_name": "v1.1.0", "body": None}
         with mock.patch.object(M.updates, "github", return_value=release), mock.patch.object(w, "run") as run:
-            w.show_updates(M.updates.studio_release(w.app_version, checkout=True))
+            w.show_updates(M.updates.studio_release(w.app_version, M.STUDIO))
             self.assertIn("No release notes published.", w.changes.toPlainText())
             w.update_btn.click()
             args = run.call_args.args[1]
             self.assertIn("--ff-only", args)
             self.assertEqual(args[-1], "refs/tags/v1.1.0:refs/tags/v1.1.0")
+
+    def test_checkout_predating_the_first_tag_can_update_without_moving_on_check(self):
+        git = M.updates.git
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(M.updates, "github", return_value={"tag_name": "v1.0.0"}), \
+                mock.patch.object(M.updates, "STUDIO_GIT", folder):
+            git(folder, "init", "-q")
+            for message in ("initial", "release", "later"):
+                git(folder, "-c", "user.name=Studio", "-c", "user.email=test@example.org",
+                    "commit", "--no-gpg-sign", "--allow-empty", "-m", message)
+            git(folder, "tag", "v1.0.0", "HEAD~1")
+            checkout = Path(folder) / "old"
+            git(folder, "clone", "--no-tags", folder, str(checkout))
+            git(checkout, "checkout", "HEAD~2")
+            installed = M.updates.version(checkout)
+            _, release = M.updates.studio_release(installed, checkout)
+            self.assertEqual(release[0], "v1.0.0")
+            self.assertEqual(M.updates.version(checkout), installed)
+            with mock.patch.object(M, "STUDIO", checkout), mock.patch.object(self.w, "run") as run:
+                self.w.release = release
+                self.w.update_studio()
+                git(checkout, *run.call_args.args[1][2:])
+            self.assertEqual(M.updates.version(checkout), "v1.0.0")
 
     def test_failed_release_launch_restores_old_files(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(sys, "platform", "linux"):
@@ -569,11 +603,12 @@ class StudioTest(unittest.TestCase):
                 self.assertEqual(M.updates.llama_build("server"), 123)
         names = ["llama-b124-bin-ubuntu-cuda-13.5-x64.tar.gz", "llama-b124-bin-win-cpu-x64.zip",
                  "cudart-llama-b124-bin-ubuntu-cuda-13.5-x64.tar.gz", "llama-b124-bin-ubuntu-arm64.tar.gz"]
-        release = {"tag_name": "b124", "assets": [{"name": n, "digest": "sha256:abc"} for n in names]}
+        release = {"tag_name": "b124", "assets": [{"name": n, "size": 20, "digest": "sha256:" + "a" * 64} for n in names]}
         with mock.patch.object(M.updates, "github", return_value=[{"tag_name": "v1.2.0"}, release]), \
                 mock.patch.object(M.updates.platform, "machine", return_value="x86_64"), mock.patch.object(sys, "platform", "linux"):
             build, choices = M.updates.llama_release()
         self.assertEqual((build, list(choices[124])), (124, ["CUDA 13.5"]))
+        self.assertEqual(choices[124]["CUDA 13.5"]["cudart"]["name"], names[2])
         w = self.w
         with mock.patch.object(w.background, "run") as check, mock.patch.object(llamacpp, "executable", return_value="server"):
             for installed in (123, 124, 125):
@@ -581,6 +616,15 @@ class StudioTest(unittest.TestCase):
                 check.call_args.args[1](installed)
                 check.call_args.args[1]((build, choices))
                 self.assertEqual(w.llama_update.isHidden(), installed >= build)
+
+    def test_windows_cuda_pairs_only_the_correct_verified_runtime(self):
+        names = ["llama-b124-bin-win-cuda-13.5-x64.zip", "cudart-llama-bin-win-cuda-13.5-x64.zip",
+                 "cudart-llama-bin-win-cuda-13.5-arm64.zip", "cudart-llama-bin-win-cuda-12.4-x64.zip"]
+        assets = [{"name": n, "size": 100, "digest": "sha256:" + "b" * 64} for n in names]
+        with mock.patch.object(sys, "platform", "win32"), mock.patch.object(M.updates.platform, "machine", return_value="AMD64"):
+            self.assertEqual(M.updates.llama_packages(124, assets)["CUDA 13.5"]["cudart"], assets[1])
+            assets[0]["digest"] = None
+            self.assertFalse(M.updates.llama_packages(124, assets))
 
     def test_tested_llama_is_preselected_and_latest_warns_before_download(self):
         w = self.w
@@ -622,12 +666,28 @@ class StudioTest(unittest.TestCase):
             worker.call_args.args[1](("Update available", "v0.2.21-poly.1"))
             self.assertIn("v0.2.21-poly.1", w.poly_versions.text())
             self.assertIn("Update available", w.poly_status.text())
+            self.assertFalse(w.poly_update.isHidden())
         with mock.patch.object(w, "before_setup", return_value=False) as confirm:
             w.update_polystrata()
             self.assertIn("hasn’t been verified", confirm.call_args.args[0])
             with mock.patch.object(M.updates, "TESTED_POLY", w.poly_latest):
                 w.update_polystrata()
                 self.assertNotIn("hasn’t been verified", confirm.call_args.args[0])
+        with mock.patch.object(w.background, "run") as worker:
+            w.check_poly()
+            worker.call_args.args[1]("v0.2.21-poly.1")
+            worker.call_args.args[1](("Up to date", "v0.2.21-poly.1"))
+            self.assertTrue(w.poly_update.isHidden())
+
+    def test_failed_poly_setup_can_retry_even_after_git_updated(self):
+        w = self.w
+        with mock.patch.object(w, "run") as run, mock.patch.object(w.background, "run") as worker:
+            w.update_polystrata()
+            run.call_args.kwargs["then"](1)
+            worker.call_args.args[1]("v0.2.21-poly.1")
+            worker.call_args.args[1](("Up to date", "v0.2.21-poly.1"))
+            self.assertIn("Update incomplete", w.poly_status.text())
+            self.assertFalse(w.poly_update.isHidden())
 
     def test_bad_llama_download_is_discarded_before_extraction(self):
         asset = {"name": "llama-b124-bin-ubuntu-x64.tar.gz", "digest": "sha256:wrong", "size": 3}
@@ -658,6 +718,10 @@ class StudioTest(unittest.TestCase):
         w.channel.setCurrentIndex(1)
         w.app_version = "v1.0.0"
         w.show_updates("One change")
+        with mock.patch.object(w.background, "run") as worker:
+            w.check_poly()
+            worker.call_args.args[1]("v0.2.20")
+            worker.call_args.args[1](("Update available", "v0.2.21-poly.1"))
         self.assertFalse(w.choose_server.isEnabled())
         self.assertFalse(w.poly_folder.isEnabled())
         with mock.patch.object(w, "run") as run, mock.patch.object(w, "stop_server") as stop:

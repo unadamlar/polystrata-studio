@@ -3,6 +3,11 @@ on:
   push:
     tags: ['v*.*.*']
   workflow_dispatch:
+    inputs:
+      version:
+        description: Version for a manual build from a branch
+        type: string
+        default: '0.0.0'
 
 permissions:
   contents: read
@@ -16,10 +21,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y nsis zip libegl1
       - run: uv run --no-project --python 3.12 --with PyQt6 --with psutil python -m unittest test_studio
       - name: Build downloads
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          version=0.0.0
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="$GITHUB_REF_NAME"; fi
-          uv run --no-project --python 3.12 --with PyQt6 python packaging/build.py "$version"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then VERSION="$GITHUB_REF_NAME"; fi
+          uv run --no-project --python 3.12 --with PyQt6 python packaging/build.py "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: downloads

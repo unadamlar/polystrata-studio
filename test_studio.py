@@ -164,11 +164,14 @@ class StudioTest(unittest.TestCase):
     def test_refresh_keeps_edits_on_top_of_changes_on_disk(self):
         self.row.set("2048")
         p, c = self.w.selected()
-        p.write_text(json.dumps({**c, "args": c["args"] + ["--threads", "3"]}))
+        threads = self.w.rows["--threads"]
+        value = "2" if threads.t["default"] == "3" else "3"
+        p.write_text(json.dumps({**c, "args": c["args"] + ["--threads", value]}))
         self.w.refresh_models()
-        self.assertEqual((self.row.get(), self.w.rows["--threads"].get()), ("2048", "3"))
+        self.assertEqual((self.row.get(), threads.get()), ("2048", value))
         self.w.save()
-        self.assertIn("--threads", json.loads(p.read_text())["args"])
+        args = json.loads(p.read_text())["args"]
+        self.assertEqual(args[args.index("--threads") + 1], value)
 
     def test_restart_with_unsaved_changes_starts_once(self):
         self.running()

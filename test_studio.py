@@ -89,6 +89,23 @@ class StudioTest(unittest.TestCase):
                      "timings": {"cache_n": 0, "prompt_per_second": 100, "predicted_per_second": 10}}, 18)
         return page
 
+    def test_benchmark_options_start_collapsed_and_keep_edits(self):
+        page = self.w.benchmarks
+        short, long = (size for _, size in page.lengths)
+        fields = (short, long, page.output, page.runs, page.run_name, page.note)
+        self.assertFalse(any(field.isVisibleTo(page) for field in fields))
+        self.assertEqual(page.selected(), [("Short", 512)])
+        self.assertTrue(page.run.isEnabled())
+        page.mode.button(2).click()
+        page.options.click()
+        self.assertTrue(all(field.isVisibleTo(page) for field in fields))
+        short.setCurrentIndex(0)
+        page.runs.setValue(2)
+        page.options.click()
+        self.assertFalse(any(field.isVisibleTo(page) for field in fields))
+        self.assertEqual(page.selected(), [("Short", 256), ("Long", 8192)])
+        self.assertIn("4 measured runs", page.status.text())
+
     def test_benchmark_history_keeps_completed_runs_and_edits(self):
         self.record_benchmark("Baseline")
 

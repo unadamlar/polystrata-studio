@@ -73,7 +73,7 @@ Choose a private background chat cache folder under **Reusing earlier prompts**,
 
 ## Benchmark a model
 
-Open **Benchmarks** and pick an installed model from the dropdown. Choose **Short** (about 512 prompt tokens), **Long** (about 8,192), or **Both**. Adjust the visible prompt sizes, output limit and runs if needed. Optionally enter a benchmark name and a short note.
+Open **Benchmarks** and pick an installed model from the dropdown. Choose **Short** (about 512 prompt tokens), **Long** (about 8,192), or **Both**. Open **Options** to adjust prompt sizes, output limit and runs, or add a benchmark name and a short note.
 
 1. Click **Start and benchmark** to load the model and run the test. If a different model is running, **Switch and benchmark** stops it first. If your model is ready, click **Run benchmark**.
 2. Studio warms up once, then runs each selected size three times by default. Each prompt asks for a report from field notes and starts with a fresh project ID so the previous prompt isn't reused. The model's context setting stays unchanged.

@@ -899,23 +899,33 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(app.clipboard().text(), M.model_path(self.w.selected()[1]))
         self.w.hide()
 
-    def test_family_toggle_does_not_keep_focus_after_a_click(self):
-        from look import InstalledModels, ModelList
-        models = InstalledModels()
+    def test_family_hover_and_click(self):
+        models = M.InstalledModels()
+        models.setStyleSheet(M.style())
         models.grouped = True
-        items = []
-        for name in ("a", "b"):
-            item = QListWidgetItem(name)
-            item.paths, item.family, item.active = (SANDBOX / name,), "TestFam", SANDBOX / name
-            item.setData(ModelList.SUB, "Q4_K_M")
-            items.append(item)
-        models.add_family("TestFam", items)
+        item = QListWidgetItem("a")
+        models.add_family("TestFam", [item, QListWidgetItem("b")])
         models.show()
         models.setFocus()
-        button = next(w for w in models.findChildren(object) if w.metaObject().className() == "FamilyButton")
+        app.processEvents()
+        button = models.itemWidget(models.item(0))
+        view = models.viewport()
+        family, model = button.geometry().center(), models.visualItemRect(item).center()
+
+        def hover(pos):
+            QTest.mouseMove(models.windowHandle(), view.mapTo(models, pos))
+            image = view.grab().toImage()
+            return tuple(image.pixelColor(p * image.devicePixelRatio()).name() for p in (family, model))
+
+        plain, lit = hover(model)
+        self.assertNotEqual(plain, lit)
+        self.assertEqual(hover(family), (lit, plain))
+        self.assertEqual(hover(model), (plain, lit))
         QTest.mouseClick(button, Qt.MouseButton.LeftButton, pos=button.rect().center())
         self.assertFalse(button.hasFocus())
         self.assertFalse(button.isChecked())          # the click still collapses the family
+        button.setFocus(Qt.FocusReason.TabFocusReason)
+        self.assertEqual(hover(model)[0], plain)
         models.hide()
 
 

@@ -146,7 +146,7 @@ QPushButton#studioVersion { text-align: left; padding: 6px 10px; font-size: 9pt;
 QPushButton#studioVersion:hover, QPushButton#studioVersion:focus { background: #252728; color: white; }
 QPushButton#family { text-align: left; padding: 0 5px; background: transparent; border: none;
     color: #a4a7a9; font-size: 8pt; font-weight: 700; }
-QPushButton#family:hover, QPushButton#family:focus { background: #27292a; color: white; }
+QPushButton#family:hover { background: #27292a; color: white; }
 QPushButton#small { padding: 4px 9px; font-size: 9pt; }
 QPushButton#userec { background: transparent; border: none; color: GREEN; padding: 2px 0; font-size: 8.5pt; }
 QPushButton#userec:hover { background: #294239; }
@@ -158,7 +158,7 @@ QToolButton#info, QToolButton#reset { padding: 3px; border-radius: 3px; }
 QToolButton#info:hover, QToolButton#reset:hover, QToolButton#info:focus, QToolButton#reset:focus { background: #464849; }
 QToolButton#section { color: #f3f1ec; font-weight: 650; font-size: 10.5pt; padding: 6px 0; }
 QPushButton:focus { border-color: ACCENT; }
-QToolButton:focus, QPushButton#flat:focus, QPushButton#nav:focus { color: #ffab80; }
+QToolButton:focus, QPushButton#flat:focus, QPushButton#nav:focus, QPushButton#family:focus { color: #ffab80; }
 QCheckBox#filter::indicator:focus { border-color: ACCENT; }
 QCheckBox { spacing: 7px; }
 QCheckBox::indicator { width: 31px; height: 18px; }
@@ -291,7 +291,10 @@ class FamilyButton(QPushButton):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self.isDown() and (event.pos() - self.origin).manhattanLength() >= QApplication.startDragDistance():
+        if not event.buttons():
+            super().mouseMoveEvent(event)
+            event.accept()  # Don't let the list focus the button on mouse movement.
+        elif self.isDown() and (event.pos() - self.origin).manhattanLength() >= QApplication.startDragDistance():
             self.setDown(False)
             self.dragged.emit()
 
@@ -303,6 +306,7 @@ class InstalledModels(QListWidget):
         super().__init__()
         self.setItemDelegate(ModelList(self))
         self.setMouseTracking(True)
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover)  # Track moves over family buttons too.
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setDragDropMode(self.DragDropMode.InternalMove)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)

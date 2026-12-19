@@ -32,7 +32,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from look import GREEN
+from look import GREEN, GREY, icon
 
 HEADERS = ["Context", "Prefill\ntok/s", "Generation\ntok/s", "Overall\ntok/s", "Prompt", "Cached", "Output", "Total", "Time"]
 HISTORY = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)) / "polystrata-studio" / "benchmarks"
@@ -83,8 +83,9 @@ class Benchmarks(QWidget):
         grid = QGridLayout(self.setup)
         grid.setContentsMargins(0, 6, 0, 6)
         grid.setHorizontalSpacing(18)
-        for i in range(4):
-            grid.setColumnStretch(i, 1)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
         self.model = QComboBox(placeholderText="Choose a model", accessibleName="Model")
         self.model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.model.currentIndexChanged.connect(self.pick_model)
@@ -92,9 +93,9 @@ class Benchmarks(QWidget):
         model_head = QHBoxLayout()
         model_head.addWidget(QLabel("Model"), 1)
         model_head.addWidget(self.details)
-        grid.addLayout(model_head, 0, 0, 1, 2)
-        grid.addWidget(self.model, 1, 0, 1, 2)
-        grid.addWidget(QLabel("Context"), 0, 2, 1, 2)
+        grid.addLayout(model_head, 0, 0)
+        grid.addWidget(self.model, 1, 0)
+        grid.addWidget(QLabel("Context"), 0, 1)
         self.mode = QButtonGroup(self)
         buttons = QHBoxLayout()
         buttons.setSpacing(0)
@@ -103,9 +104,24 @@ class Benchmarks(QWidget):
             button.setProperty("edge", ("first", "middle", "last")[i])
             self.mode.addButton(button, i)
             buttons.addWidget(button, 1)
-        grid.addLayout(buttons, 1, 2, 1, 2)
         self.mode.idToggled.connect(lambda _, checked: checked and self.changed())
-        grid.setRowMinimumHeight(2, 4)
+        self.options = QPushButton(icon("right"), "Options", objectName="flat", checkable=True,
+                                   toolTip="Adjust prompt sizes, output limit and runs, or add a name and note.")
+        context = QHBoxLayout()
+        context.addLayout(buttons, 1)
+        context.addWidget(self.options)
+        grid.addLayout(context, 1, 1)
+
+        panel = QWidget(visible=False)
+        grid.addWidget(panel, 2, 0, 1, 2)
+        self.options.toggled.connect(panel.setVisible)
+        self.options.toggled.connect(lambda opened: self.options.setIcon(icon("down" if opened else "right")))
+        fields = QGridLayout(panel)
+        fields.setContentsMargins(0, 12, 0, 0)
+        fields.setHorizontalSpacing(18)
+        fields.setVerticalSpacing(6)
+        for i in range(4):
+            fields.setColumnStretch(i, 1)
         sizes_row = QHBoxLayout()
         sizes_row.setSpacing(18)
         self.lengths = []
@@ -113,6 +129,7 @@ class Benchmarks(QWidget):
             field = QWidget()
             col = QVBoxLayout(field)
             col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(6)
             size = QComboBox(accessibleName=f"{name} prompt")
             for n in sizes:
                 size.addItem(f"≈ {n:,} tokens", n)
@@ -122,24 +139,22 @@ class Benchmarks(QWidget):
             col.addWidget(size)
             sizes_row.addWidget(field, 1)
             self.lengths.append((name, size))
-        grid.addLayout(sizes_row, 3, 0, 2, 2)
+        fields.addLayout(sizes_row, 0, 0, 2, 2)
         self.output = QSpinBox(minimum=16, maximum=4096, value=128, singleStep=16)
         self.runs = QSpinBox(minimum=1, maximum=10, value=3)
         self.output.valueChanged.connect(self.changed)
         self.runs.valueChanged.connect(self.changed)
         for i, (title, control) in enumerate((("Max output tokens", self.output), ("Runs per context", self.runs)), 2):
             control.setAccessibleName(title)
-            grid.addWidget(QLabel(title), 3, i)
-            grid.addWidget(control, 4, i)
+            fields.addWidget(QLabel(title), 0, i)
+            fields.addWidget(control, 1, i)
         self.run_name, self.note = QLineEdit(), QLineEdit()
+        fields.setRowMinimumHeight(2, 6)
         for col, title, field in ((0, "Benchmark name", self.run_name), (2, "Short note", self.note)):
             field.setPlaceholderText("Optional")
             field.setAccessibleName(title)
-            line = QHBoxLayout()
-            line.setSpacing(10)
-            line.addWidget(QLabel(title))
-            line.addWidget(field, 1)
-            grid.addLayout(line, 5, col, 1, 2)
+            fields.addWidget(QLabel(title), 3, col, 1, 2)
+            fields.addWidget(field, 4, col, 1, 2)
         layout.addWidget(self.setup)
         self.run = QPushButton("Run benchmark", objectName="primary")
         self.run.clicked.connect(self.start)
@@ -156,9 +171,13 @@ class Benchmarks(QWidget):
         layout.addLayout(controls)
         self.progress = QProgressBar(textVisible=False, value=0)
         self.progress.setFixedHeight(5)
+        policy = self.progress.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)        # no jump when a run starts
+        self.progress.setSizePolicy(policy)
         layout.addWidget(self.progress)
         heading = QHBoxLayout()
-        heading.addWidget(QLabel("RESULTS", objectName="caption"), 1)
+        self.results_title = QLabel("RESULTS", objectName="caption")
+        heading.addWidget(self.results_title, 1)
         self.edit = QPushButton("Edit name and note…", objectName="small", enabled=False)
         self.edit.clicked.connect(self.edit_result)
         heading.addWidget(self.edit)
@@ -183,11 +202,24 @@ class Benchmarks(QWidget):
         for i in range(1, len(HEADERS)):
             self.results.headerItem().setTextAlignment(i, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.results, 1)
-        layout.addWidget(QLabel("Expand a context for individual runs. The summary shows the median of each column.\n"
+        self.blank = QWidget()
+        blank = QVBoxLayout(self.blank)
+        blank.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        blank.setSpacing(8)
+        self.blank_icon = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, pixmap=icon("benchmark", GREY).pixmap(40, 40))
+        self.blank_title = QLabel(objectName="blanktitle", alignment=Qt.AlignmentFlag.AlignCenter)
+        self.blank_text = QLabel(objectName="muted", wordWrap=True, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.blank_text.setFixedWidth(400)
+        for w in (self.blank_icon, self.blank_title, self.blank_text):
+            blank.addWidget(w, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self.blank, 1)
+        self.footnote = QLabel("Expand a context for individual runs. The summary shows the median of each column.\n"
                                 "Prefill and generation use engine timings. Overall counts uncached prompt and output "
                                 "tokens per second over the full request. Total includes cached tokens.",
-                                objectName="muted", wordWrap=True))
+                                objectName="muted", wordWrap=True)
+        layout.addWidget(self.footnote)
         self.load_history()
+        self.show_results()
 
     def load_history(self):
         for path in sorted(HISTORY.glob("*.json")):
@@ -198,6 +230,20 @@ class Benchmarks(QWidget):
                 self.history_error.show()
         if self.results.topLevelItemCount():
             self.results.setCurrentItem(self.results.topLevelItem(0))
+
+    def show_results(self):
+        has = bool(self.results.topLevelItemCount())
+        for w in (self.results_title, self.results, self.footnote, self.edit, self.delete, self.copy):
+            w.setVisible(has)
+        self.blank.setVisible(not has)
+        if self.model.count():
+            self.blank_title.setText("No benchmarks yet")
+            self.blank_text.setText("Run one above to see how fast the model reads a prompt and writes a reply. "
+                                    "Each run is saved here.")
+        else:
+            self.blank_title.setText("Nothing to benchmark yet")
+            self.blank_text.setText("Download a model to measure how fast it reads a prompt "
+                                    "and writes a reply on this machine.")
 
     def save_group(self, group):
         try:
@@ -225,7 +271,9 @@ class Benchmarks(QWidget):
             self.picked = None
         self.model.blockSignals(False)
         self.model.setEnabled(bool(models))
+        self.setup.setVisible(bool(models))
         self.download.setVisible(not models)
+        self.show_results()
         self.changed()
 
     def pick_model(self):
@@ -239,11 +287,14 @@ class Benchmarks(QWidget):
     def changed(self):
         for i, (_, size) in enumerate(self.lengths):
             size.parentWidget().setVisible(self.mode.checkedId() in (i, 2))
+            self.mode.button(i).setToolTip(size.currentText())
+        self.mode.button(2).setToolTip(" and ".join(size.currentText() for _, size in self.lengths))
         self.message = ""
         self.progress.setValue(0)
         self.refresh()
 
     def refresh(self):
+        self.progress.setVisible(self.active())
         srv = self.host.srv
         health = srv.get("health") or {}
         loaded = srv.get("loaded")
@@ -311,7 +362,7 @@ class Benchmarks(QWidget):
 
     def size_problem(self, limit):
         if limit and max(n for _, n in self.selected()) + self.output.value() > limit:
-            return f"Prompt and output need to fit the {limit:,} token window. Choose a smaller size."
+            return f"Prompt and output exceed the {limit:,} token window. Reduce either in Options."
         return ""
 
     def start(self):
@@ -469,6 +520,7 @@ class Benchmarks(QWidget):
         group.setFirstColumnSpanned(True)
         group.setExpanded(True)
         self.copy.setEnabled(True)
+        self.show_results()
         return group
 
     def show_context(self, summary, context):
@@ -532,6 +584,7 @@ class Benchmarks(QWidget):
         self.results.takeTopLevelItem(index)
         count = self.results.topLevelItemCount()
         self.copy.setEnabled(bool(count))
+        self.show_results()
         if count:
             self.results.setCurrentItem(self.results.topLevelItem(min(index, count - 1)))
 

@@ -1,0 +1,70 @@
+name: Package PolyStudio
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: sudo apt-get update && sudo apt-get install -y nsis zip libegl1
+      - run: uv run --no-project --python 3.12 --with PyQt6 --with psutil python -m unittest test_studio
+      - name: Build downloads
+        run: |
+          version=0.0.0
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="$GITHUB_REF_NAME"; fi
+          uv run --no-project --python 3.12 --with PyQt6 python packaging/build.py "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downloads
+          path: dist/
+          compression-level: 0
+
+  launch:
+    needs: build
+    strategy:
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: downloads
+      - name: Open the Mac app
+        if: runner.os == 'macOS'
+        run: |
+          unzip -q PolyStudio-macOS-Apple-Silicon.zip
+          open PolyStudio.app
+          sleep 10
+          pgrep -f 'PolyStudio[.]app/Contents/Resources/manager[.]py'
+      - name: Install and open the Windows app
+        if: runner.os == 'Windows'
+        run: |
+          $setup = Start-Process .\PolyStudio-Windows-x64-Setup.exe -ArgumentList /S -PassThru -Wait
+          if ($setup.ExitCode) { throw "Setup failed" }
+          Start-Process (Join-Path ([Environment]::GetFolderPath('Programs')) 'PolyStudio.lnk')
+          Start-Sleep 10
+          if (!(Get-Process pythonw | Where-Object MainWindowTitle -eq 'PolyStudio')) { throw "Window missing" }
+
+  draft:
+    if: github.event_name == 'push'
+    needs: launch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: downloads
+          path: dist
+      - run: cd dist && sha256sum --check SHA256SUMS
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes dist/*

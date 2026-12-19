@@ -8,7 +8,7 @@ In **My models**, choose a runtime under the model name. **Add llama.cpp setting
 
 ### llama.cpp
 
-Use **Runtimes & updates → Choose llama-server…** if the executable is outside your PATH. Keep the libraries from the same release alongside the executable. To update, extract a newer build and select its server. The Studio update button leaves llama.cpp alone.
+Use **Runtimes → Choose llama-server…** if the executable is outside your PATH. Keep the libraries from the same release alongside the executable. You can also install and update llama.cpp from this page.
 
 New llama.cpp configurations use `127.0.0.1:8081` by default. For vision models, select a matching local mmproj file under **Pictures**. Settings live under `$XDG_CONFIG_HOME/polystudio/llama.cpp/` on Linux, separate from the model files. If you have an older PolyStrata Studio installation, your PolyStrata settings, model order and benchmark history stay in place.
 
@@ -112,7 +112,7 @@ Expand a summary to see the individual runs behind each median.
 
 Studio can download its own copy of PolyStrata from GitHub on demand. It clones the repository into a folder you pick, then runs PolyStrata's own setup check, which also prepares its Python environment. If git or Python's venv module is missing, the app shows the command that installs it on your distro.
 
-To switch installations, stop the server and open **Runtimes & updates** in the sidebar: pick an installation, browse for an existing checkout or install a Studio-managed copy. Each has its own engine, Python environment and model settings.
+To switch installations, stop the server and open **Runtimes** in the sidebar: pick an installation, browse for an existing checkout or install a Studio-managed copy. Each has its own engine, Python environment and model settings.
 
 PolyStudio reuses existing model folders. New installations without an existing location default to `~/PolyStudio/models/`. Under **Download models → Reuse in PolyStrata**, pick a GGUF from the other installation to create local settings without copying or downloading the model. Studio shows this menu when it finds complete GGUFs you haven't added yet. Leave the files in place so both installations can use them.
 
@@ -124,15 +124,25 @@ At startup, Studio checks these locations in order:
 4. `~/PolyStrata`, `~/polystrata`, `~/models/PolyStrata` and `~/.local/share/PolyStrata`
 5. The Studio-managed copy
 
-If none is found, Studio opens without PolyStrata. You can add it later under **Runtimes & updates**.
+If none is found, Studio opens without PolyStrata. You can add it later under **Runtimes**.
 
 ## Updates
 
-Open **Runtimes & updates** in the sidebar.
+Open **Runtimes** to compare installed versions with the builds tested for this copy of PolyStudio. **Check runtime updates** refreshes llama.cpp and PolyStrata without installing anything.
 
-- **llama.cpp** — Open **View releases on GitHub**, extract a build and select its executable with **Choose llama-server…**.
-- **PolyStrata** — **Update PolyStrata** updates the installation shown. If a PolyStrata model is running, Studio asks before stopping it.
-- **PolyStudio** — For a downloaded release, quit PolyStudio and install the new release. Git checkouts check for app updates hourly. Choose **Check for app updates** to check now. When changes are available, review the list and choose **Update PolyStudio** to install them. Studio offers to restart if the app code changed.
+- **llama.cpp** compares the selected server’s build number with the latest numbered nightly on GitHub. When both are available as upgrades or new installs, the tested build is selected by default. Choose **Latest** to try a newer nightly. Studio warns before downloading an untested build. Stop the server, choose **Update llama.cpp** and confirm the build for your hardware. Studio checks the download and starts the new executable to verify its version before selecting it. The previous installation stays in place. Use **Choose llama-server…** to switch back or use a custom build.
+- **PolyStrata** shows the checkout version and the engine version when available. Studio checks the selected branch for new commits or a fixed release tag for a newer stable tag. **Update PolyStrata** runs setup for the installation shown. Studio warns when compatibility is unverified and asks before stopping a running PolyStrata model.
+
+Click the **PolyStudio version** at the bottom of the sidebar to check for app updates. PolyStudio checks GitHub for stable releases at startup and once an hour. Read the release notes under the available version, then choose **Update PolyStudio** to download the matching package. Studio verifies its size and SHA-256 checksum against GitHub and asks before installing and restarting. If you decline, Studio discards the download. Packaged installs use public downloads and require no Git installation or GitHub account. Version 0.1.0 needs one manual upgrade.
+
+In a Git checkout, **Releases** updates the current branch to the published tag. Choose **Git commits** under **Update source** to follow the branch’s upstream instead. Both use fast-forward only. Studio offers to restart if the app code changed.
+
+### Checking runtime compatibility before a release
+
+1. Review upstream changes to launch flags, model support, server endpoints and defaults. Keep the previous runtime available for comparison.
+2. Run `python3 -m unittest -q test_studio`. Use a separate installation and a disposable profile for the candidate version. Check model loading, reported context, text generation and stopping the server. Exercise vision, runtime switching and benchmarks on supported models.
+3. Record the exact build, platform, backend and checks that passed in the release notes. In `updates.py`, set `TESTED_LLAMA` and `LLAMA_TEST_SCOPE` for llama.cpp, or `TESTED_POLY` to the full upstream commit or stable tag for PolyStrata. Leave unverified versions unmarked.
+4. Check **Runtimes** with an older install and a newer nightly. Verify the default selection, warning and ability to switch back before publishing.
 
 ## Internals
 

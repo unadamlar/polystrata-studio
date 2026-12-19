@@ -1,6 +1,7 @@
 """Build the release downloads on Linux with Python, PyQt6, uv, zip and NSIS."""
 import ast
 import hashlib
+import io
 import plistlib
 import re
 import shutil
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 PYTHONS = ROOT / "build/python"
 FILES = ["manager.py", "installer.py", "benchmark.py", "schema.py", "look.py", "llamacpp.py",
-         "model_files.py", "polystudio.svg"]
+         "model_files.py", "updates.py", "polystudio.svg"]
 
 
 def icon(path, size):
@@ -27,7 +28,7 @@ def icon(path, size):
         sys.exit(f"Could not create {path}")
 
 
-def bundle(folder, platform, arch):
+def bundle(folder, platform, arch, version):
     windows = platform == "windows"
     runtime = f"cpython-3.12.16-{platform}-{arch}-none"
     target = f"{arch}-pc-windows-msvc" if windows else f"{arch}-apple-darwin"
@@ -48,13 +49,14 @@ def bundle(folder, platform, arch):
                     "--python-platform", target, "--only-binary", ":all:", "PyQt6", "psutil", "certifi"], check=True)
     shutil.rmtree(site / "bin", ignore_errors=True)  # Qt developer scripts point to the build machine
     shutil.rmtree(site / "PyQt6/Qt6/qml")
+    (folder / "VERSION").write_text(f"v{version}\n")
     for name in FILES:
         shutil.copy2(ROOT / name, folder)
 
 
 def windows(work, version):
     app = work / "app"
-    bundle(app, "windows", "x86_64")
+    bundle(app, "windows", "x86_64", version)
     icon(app / "PolyStudio.ico", 256)
     output = work / "PolyStudio-Windows-x64-Setup.exe"
     subprocess.run(["makensis", "-V2", "-NOCD", f"-DOUTPUT={output}", f"-DVERSION={version}",
@@ -66,7 +68,7 @@ def mac(work, version, arch, label):
     app = work / label / "PolyStudio.app"
     contents = app / "Contents"
     resources = contents / "Resources"
-    bundle(resources, "macos", arch)
+    bundle(resources, "macos", arch, version)
     icon(resources / "PolyStudio.icns", 1024)
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleName": "PolyStudio",
@@ -90,9 +92,13 @@ exec "$PWD/python/bin/python3.12" -I -B "$PWD/manager.py"
     return (work / f"{label}.zip").replace(output)
 
 
-def linux():
+def linux(version):
     output = DIST / "PolyStudio-Linux.tar.gz"
     with tarfile.open(output, "w:gz") as archive:
+        stamp = tarfile.TarInfo("PolyStudio/VERSION")
+        data = f"v{version}\n".encode()
+        stamp.size = len(data)
+        archive.addfile(stamp, io.BytesIO(data))
         for name in [*FILES, "install.sh", "README.md", "docs/reference.md",
                      "screenshots/main.png", "screenshots/benchmarks.png"]:
             archive.add(ROOT / name, f"PolyStudio/{name}")
@@ -107,7 +113,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=DIST) as tmp:
         work = Path(tmp)
         assets = [windows(work, version), mac(work, version, "aarch64", "Apple-Silicon"),
-                  mac(work, version, "x86_64", "Intel"), linux()]
+                  mac(work, version, "x86_64", "Intel"), linux(version)]
     with (DIST / "SHA256SUMS").open("w") as sums:
         for path in assets:
             print(hashlib.sha256(path.read_bytes()).hexdigest(), path.name, sep="  ", file=sums)

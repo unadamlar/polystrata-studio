@@ -1,0 +1,275 @@
+"""Version checks and verified release downloads for PolyStudio and llama.cpp."""
+import hashlib
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.error
+import urllib.request
+import zipfile
+from contextlib import ExitStack
+from pathlib import Path
+
+from installer import NO_WINDOW
+
+STUDIO_REPO = "unadamlar/polystudio"
+LLAMA_REPO = "ggml-org/llama.cpp"
+TESTED_LLAMA = 13512
+LLAMA_TEST_SCOPE = "Linux CPU and CUDA"
+TESTED_POLY = None  # Exact release tag or upstream commit after a compatibility run.
+
+
+def github(repo, endpoint):
+    req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases{endpoint}",
+                                 headers={"User-Agent": "PolyStudio"})
+    with urllib.request.urlopen(req, timeout=20) as response:
+        return json.load(response)
+
+
+def git(folder, *args):
+    return subprocess.run(["git", "-C", str(folder), *args], env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                          capture_output=True, check=True, timeout=45, text=True, errors="replace", **NO_WINDOW).stdout.strip()
+
+
+def version(folder):
+    try:
+        if (folder / ".git").exists():
+            return git(folder, "describe", "--tags", "--match", "v[0-9]*", "--always")
+        return (folder / "VERSION").read_text().strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def studio_release(installed, checkout=False):
+    try:
+        release = github(STUDIO_REPO, "/latest")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return "No published release found", None
+        raise
+    tag = release["tag_name"]
+    latest = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", tag)
+    current = re.match(r"v?(\d+)\.(\d+)\.(\d+)(?:-|$)", installed)
+    if not latest or not current or release.get("draft") or release.get("prerelease"):
+        return f"Latest release {tag}", None
+    if tuple(map(int, latest.groups())) <= tuple(map(int, current.groups())):
+        return "Up to date", None
+    notes = (release.get("body") or "").strip()
+    if checkout:
+        return f"Update available · {tag}", (tag, None, notes)
+    machine = platform.machine().lower()
+    mac = "Apple-Silicon" if machine in ("arm64", "aarch64") else "Intel"
+    asset = {"darwin": f"PolyStudio-macOS-{mac}.zip", "linux": "PolyStudio-Linux.tar.gz",
+             "win32": "PolyStudio-Windows-x64-Setup.exe"}.get(sys.platform)
+    package = next((a for a in release["assets"] if a["name"] == asset), None)
+    if not package or not re.fullmatch(r"sha256:[0-9a-f]{64}", package.get("digest") or "") or not package.get("size"):
+        return f"{tag} · No verified package for this platform", None
+    return f"Update available · {tag}", (tag, package, notes)
+
+
+def download(repo, tag, asset, archive, progress, stopped):
+    url = f"https://github.com/{repo}/releases/download/{tag}/{asset['name']}"
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(url, timeout=60) as response, archive.open("wb") as out:
+        while chunk := response.read(1 << 20):
+            if stopped():
+                raise InterruptedError()
+            out.write(chunk)
+            digest.update(chunk)
+            progress(out.tell(), asset["size"])
+    if archive.stat().st_size != asset["size"] or "sha256:" + digest.hexdigest() != asset["digest"]:
+        raise ValueError("The download did not match GitHub’s checksum.")
+
+
+def stage_studio(work, tag, asset, progress, stopped):
+    archive = work / asset["name"]
+    download(STUDIO_REPO, tag, asset, archive, progress, stopped)
+    if stopped():
+        raise InterruptedError()
+    if sys.platform == "win32":
+        return archive
+    if sys.platform == "darwin":
+        # Preserve the app bundle's symlinks and executable permissions.
+        subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, work], check=True)
+        app = work / "PolyStudio.app"
+        code = app / "Contents/Resources"
+        python = code / "python/bin/python3.12"
+        if not os.access(app / "Contents/MacOS/PolyStudio", os.X_OK):
+            raise ValueError("Missing Mac launcher.")
+    else:
+        with tarfile.open(archive) as package:
+            if any(not (m.isfile() or m.isdir()) for m in package):
+                raise ValueError("Unexpected link or device in the release.")
+            package.extractall(work, filter="data")
+        app = code = work / "PolyStudio"
+        python = sys.executable
+    if version(code) != tag or not (code / "manager.py").is_file():
+        raise ValueError(f"The download does not contain PolyStudio {tag}.")
+    # Check imports with the interpreter that will run this release.
+    subprocess.run([python, "-B", "-c", "import sys; sys.path.insert(0, '.'); import manager"],
+                   cwd=code, check=True, timeout=30, capture_output=True)
+    return app
+
+
+def install_studio(studio, staged):
+    """Replace only packaged files on Linux. Restore the old app if replacement or launch fails."""
+    if sys.platform == "win32":
+        # The bundled Python locks its own files. The installer waits for this process to exit.
+        installer = studio.parent / "PolyStudio-Update.exe"
+        staged.replace(installer)
+        subprocess.Popen([installer, f"/UPDATE={os.getpid()}"], cwd=studio.parent)
+        return
+    if sys.platform == "darwin":
+        bundle = studio.parents[1]
+        if bundle.suffix != ".app" or studio != bundle / "Contents/Resources":
+            raise ValueError("Cannot locate the installed PolyStudio.app.")
+        files = [(staged, bundle)]
+        command = [bundle / "Contents/MacOS/PolyStudio"]
+    else:
+        files = [(p, studio / p.relative_to(staged)) for p in staged.rglob("*") if p.is_file()]
+        command = [sys.executable, studio / "manager.py"]
+    with ExitStack() as rollback:
+        for i, (new, old) in enumerate(files):
+            if sys.platform != "darwin":
+                if old.parent.resolve() != old.parent or old.is_symlink():
+                    raise ValueError(f"Cannot update a linked file: {old}")
+                if old.exists() and not old.is_file():
+                    raise ValueError(f"Expected a file at {old}. Nothing was replaced.")
+            old.parent.mkdir(parents=True, exist_ok=True)
+            if old.exists():
+                backup = staged.parent / f"previous-{i}"
+                old.rename(backup)
+                rollback.callback(backup.rename, old)
+            new.rename(old)
+            rollback.callback(old.rename, new)
+        subprocess.Popen(command, cwd=studio, start_new_session=True)
+        rollback.pop_all()
+
+
+def poly_version(root):
+    parts = [version(root)]
+    for stamp in sorted((root / "terminal").glob("engine*/BUILD.json")):
+        try:
+            build = json.loads(stamp.read_text(encoding="utf-8")).get("version")
+            if build and f"Engine {build}" not in parts:
+                parts.append(f"Engine {build}")
+        except (OSError, ValueError, AttributeError):
+            pass
+    return " · ".join(filter(None, parts))
+
+
+def poly_status(root):
+    if not (root / ".git").exists():
+        return "Manual updates only", None
+    if not git(root, "branch", "--show-current"):
+        # Setup follows stable PolyStrata tags for detached release checkouts.
+        pattern = re.compile(r"v(\d+)\.(\d+)\.(\d+)-poly\.(\d+)")
+        current = pattern.fullmatch(version(root))
+        if not current:
+            return "No update branch configured", None
+        git(root, "fetch", "-q", "--tags", "origin")
+        tags = git(root, "tag", "--list", "v*-poly.*").splitlines()
+        latest, tag = max((tuple(map(int, m.groups())), t) for t in tags if (m := pattern.fullmatch(t)))
+        return ("Update available" if latest > tuple(map(int, current.groups())) else "Up to date"), tag
+    git(root, "fetch", "-q")
+    n = int(git(root, "rev-list", "--count", "HEAD..@{u}"))
+    status = f"Update available · {n} new commit{'s' if n != 1 else ''}" if n else "Up to date"
+    return status, git(root, "rev-parse", "@{u}")
+
+
+def llama_build(exe):
+    result = subprocess.run([str(exe), "--version"], capture_output=True, timeout=12, text=True,
+                            errors="replace", check=True, **NO_WINDOW)
+    # Recent servers print the semantic version first. Older ones print just the build.
+    match = re.search(r"^version:\s*(?:[^\n]*?\(build\s+|b?)(\d+)\b(?!\.)", result.stdout + "\n" + result.stderr, re.MULTILINE | re.IGNORECASE)
+    return int(match[1]) if match and int(match[1]) else None
+
+
+def llama_release(installed=None):
+    # /latest is a stable marker. The downloadable server builds are tagged bNNNN.
+    releases = github(LLAMA_REPO, "?per_page=6")
+    builds = {int(r["tag_name"][1:]): r for r in releases if re.fullmatch(r"b\d+", r["tag_name"]) and r["assets"]}
+    build = max(builds)
+    if build > TESTED_LLAMA > (installed or 0) and TESTED_LLAMA not in builds:
+        try:
+            tested = github(LLAMA_REPO, f"/tags/b{TESTED_LLAMA}")
+            if tested["tag_name"] == f"b{TESTED_LLAMA}":
+                builds[TESTED_LLAMA] = tested
+        except (OSError, ValueError, KeyError):
+            pass  # The latest nightly can still be offered.
+    choices = {b: llama_packages(b, builds[b]["assets"]) for b in (TESTED_LLAMA, build) if b in builds}
+    return build, choices
+
+
+def llama_packages(build, assets):
+    system = {"linux": "ubuntu", "win32": "win", "darwin": "macos"}.get(sys.platform)
+    arch = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine().lower())
+    prefix = f"llama-b{build}-bin-{system}"
+    suffix = f"-{arch}" + (".zip" if system == "win" else ".tar.gz")
+    choices = {}
+    for asset in assets:
+        name = asset["name"]
+        if not (name.startswith(prefix + "-") and name.endswith(suffix) and asset.get("digest")):
+            continue
+        backend = name[len(prefix):-len(suffix)].strip("-").replace("-", " ").upper()
+        backend = backend or ("Metal" if system == "macos" else "CPU")
+        choices[backend] = asset
+    return choices
+
+
+def preferred_build(exe, choices):
+    """Match the selected backend, including the CUDA runtime major where recorded."""
+    if exe:
+        for lib in Path(exe).parent.glob("*ggml-*"):
+            match = re.search(r"ggml-(cuda|vulkan|sycl|openvino|hip|opencl)", lib.name.lower())
+            if not match:
+                continue
+            backend = match[1].upper().replace("HIP", "ROCM")
+            if backend == "CUDA":
+                try:
+                    with lib.open("rb") as f:
+                        major = re.search(rb"(?:libcudart\.so\.|cudart64_)(\d+)", f.read(1 << 20))
+                    if major:
+                        backend += " " + major[1].decode() + "."
+                except OSError:
+                    pass
+            for i, name in enumerate(choices):
+                if name.startswith(backend):
+                    return i
+    return list(choices).index("CPU") if "CPU" in choices else 0
+
+
+def install_llama(folder, build, asset, progress, stopped):
+    name = asset["name"]
+    if not re.fullmatch(rf"llama-b{build}-bin-[\w.-]+\.(?:tar\.gz|zip)", name):
+        raise ValueError("Unexpected llama.cpp package")
+    target = folder / name.removesuffix(".tar.gz").removesuffix(".zip")
+    if target.exists():
+        raise ValueError(f"This build is already in {target}. Choose its llama-server file.")
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        archive, files = Path(temp) / name, Path(temp) / "files"
+        download(LLAMA_REPO, f"b{build}", asset, archive, progress, stopped)
+        if name.endswith(".zip"):
+            with zipfile.ZipFile(archive) as package:
+                package.extractall(files)
+        else:
+            with tarfile.open(archive) as package:
+                package.extractall(files, filter="data")
+        exe = next(files.rglob("llama-server.exe" if sys.platform == "win32" else "llama-server"), None)
+        if not exe or not exe.is_file() or exe.is_symlink() or llama_build(exe) != build:
+            raise ValueError("The new server did not report the expected build.")
+        if "-cuda-" in name or "-vulkan-" in name:
+            backend = "CUDA" if "-cuda-" in name else "Vulkan"
+            devices = subprocess.run([str(exe), "--list-devices"], capture_output=True, timeout=30, text=True,
+                                     errors="replace", check=True, **NO_WINDOW)
+            if not re.search(rf"^\s*{backend}\d+:", devices.stdout + "\n" + devices.stderr, re.MULTILINE | re.IGNORECASE):
+                raise ValueError(f"No {backend} device detected. Check the driver and runtime libraries.")
+        if stopped():
+            raise InterruptedError()
+        files.rename(target)
+        return target / exe.relative_to(files)

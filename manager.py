@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """PolyStudio desktop model manager."""
+import atexit
 import functools
+import html
 import json
 import mmap
 import os
@@ -10,6 +12,7 @@ import shutil
 import subprocess
 import struct
 import sys
+import tempfile
 import time
 import traceback
 import urllib.request
@@ -19,17 +22,18 @@ import psutil
 from PyQt6.QtCore import QEvent, QProcess, QRegularExpression, QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PyQt6.QtGui import (QDesktopServices, QDoubleValidator, QFontDatabase, QIcon, QIntValidator, QKeySequence,
                          QRegularExpressionValidator, QShortcut, QTextCursor)
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
                              QLayout, QLineEdit, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout,
                              QWidget, QWIDGETSIZE_MAX)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import llamacpp  # noqa: E402
+import updates  # noqa: E402
 from model_files import QUANT_IN_NAME, SHARD, model_key, model_path, shards  # noqa: E402
 from benchmark import Benchmarks  # noqa: E402
 from schema import INKLING, INKLING_BELL, LLAMA_SECTIONS, NOT_SHOWN, QWEN4, QWEN4_SAMPLING, SECTIONS, SETUP_FLAGS  # noqa: E402
-from installer import (NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, SetupRun, Welcome,  # noqa: E402
+from installer import (NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, Readme, SetupRun, Welcome,  # noqa: E402
                        data_dir, interrupt, is_install, managed_root, start_setup, venv_python)
 from look import ACCENT, AMBER, GREEN, GREY, RED, InstalledModels, ModelList, icon, style  # noqa: E402
 
@@ -183,7 +187,7 @@ def problems(c):
     """What stops this model from starting, in words."""
     out = [f"Model file not found: {f}" for f in model_missing(c)]
     if not Path(c.get("exe", "")).is_file():
-        out.append("Choose llama-server under Runtimes & updates." if c.get("runtime") == "llama.cpp" else
+        out.append("Choose llama-server under Runtimes." if c.get("runtime") == "llama.cpp" else
                    f"Engine not found: {c.get('exe')}. Update PolyStrata to rebuild it.")
     if c.get("tokenizer") and not Path(c["tokenizer"]).exists():
         out.append(f"Tokenizer not found: {c['tokenizer']}. Run Update PolyStrata to prepare it again.")
@@ -824,12 +828,17 @@ def ready(port):
 
 
 def studio_changes():
-    """Fetch once for both the hourly check and the list of pending changes."""
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    git = ["git", "-C", str(STUDIO)]
-    subprocess.run([*git, "fetch", "-q"], capture_output=True, timeout=120, env=env, check=True, **NO_WINDOW)
-    return subprocess.run([*git, "log", "--format=%s", "HEAD..@{u}"], capture_output=True, text=True, errors="replace",
-                          timeout=10, check=True, **NO_WINDOW).stdout.strip()
+    updates.git(STUDIO, "fetch", "-q")
+    return updates.git(STUDIO, "log", "--format=%s", "HEAD..@{u}")
+
+
+def update_status(label, version, status):
+    label.setToolTip(version)
+    display = re.sub(r"-(\d+)-g[0-9a-f]+(?= ·|$)", r" + \1 commits", version).replace(" + 1 commits", " + 1 commit")
+    if version not in ("Not installed", "Version unknown"):
+        display = f"Installed {display}"
+    color = GREEN if status == "Up to date" else ACCENT if status.startswith("Update available") else GREY
+    label.setText(f"{html.escape(display)} &nbsp; <span style='color:{color}'>{html.escape(status)}</span>")
 
 
 def studio_code():
@@ -1232,16 +1241,16 @@ class Manager(QWidget):
         brand.addWidget(QLabel('Poly<span style="font-weight:400">Studio</span>', objectName="brand"), 1)
         self.nav = []                                   # the pages, always reachable from the sidebar
         pages = (("library", "My models"), ("download", "Download models"), ("benchmark", "Benchmarks"),
-                 ("refresh", "Runtimes && updates"))
+                 ("runtime", "Runtimes"))
         for i, (symbol, text) in enumerate(pages):
             b = QPushButton(icon(symbol), "  " + text, objectName="nav",
                             checkable=True, autoExclusive=True, checked=i == 0,
                             cursor=Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _, i=i: self.show_discover() if i == 1 else self.pages.setCurrentIndex(i))
             self.nav.append(b)
-        self.available = QLabel("PolyStudio update available", objectName="badge")
-        self.available.setContentsMargins(10, 0, 0, 0)
-        self.available.hide()
+        self.studio_btn = QPushButton("PolyStudio", objectName="studioVersion", cursor=Qt.CursorShape.PointingHandCursor)
+        self.studio_btn.setToolTip("PolyStudio version and updates")
+        self.studio_btn.clicked.connect(lambda: self.studio_dialog.open())
         self.installed = QLabel(objectName="caption")
         library = QHBoxLayout()
         library.setContentsMargins(10, 12, 6, 2)
@@ -1249,7 +1258,8 @@ class Manager(QWidget):
         library.addWidget(self.remove_btn)
         ram_lay, self.ram_bar, self.ram_val = bar_row("RAM")
         vram_lay, self.vram_bar, self.vram_val = bar_row("VRAM")
-        side, side_lay = pane("sidebar", *self.nav, self.available, library, self.models, self.flush_btn, rule(), ram_lay, vram_lay)
+        side, side_lay = pane("sidebar", *self.nav, library, self.models, self.flush_btn, rule(), ram_lay, vram_lay,
+                             rule(), self.studio_btn)
         side_lay.setContentsMargins(12, 18, 12, 18)
         side_lay.setSpacing(5)
         self.sidebar = side
@@ -1489,7 +1499,9 @@ class Manager(QWidget):
         self.benchmarks.host = self
         self.pages.addWidget(pane("center", self.benchmarks)[0])
         self.pages.addWidget(self.runtime_page())
+        self.setup_studio_dialog()
         self.pages.currentChanged.connect(lambda i: self.nav[i].setChecked(True))
+        self.pages.currentChanged.connect(self.check_runtime_page)
         workspace = QHBoxLayout()
         workspace.setSpacing(0)
         workspace.addWidget(side)
@@ -1680,7 +1692,8 @@ class Manager(QWidget):
 
     def busy(self):
         """Work that holds Studio: an update or import, a compile, a benchmark or saving the chat cache."""
-        return self.flushing or self.proc is not None or self.pictures_run.running() or self.benchmarks.active()
+        return (self.flushing or self.proc is not None or self.pictures_run.running()
+                or self.llama_run.running() or self.studio_run.running() or self.benchmarks.active())
 
     def downloading(self):
         """A model download or install is running. The rest of Studio stays usable meanwhile."""
@@ -2677,12 +2690,20 @@ class Manager(QWidget):
         self.discover.reuse.setEnabled(not busy)
         self.add_runtime.setEnabled(not installing)
         self.update_btn.setEnabled(not installing and not self.checking)
-        self.check_btn.setEnabled(not busy and not self.checking)
-        self.poly_update.setEnabled(not installing)
+        show_update = self.has_studio_update and not self.studio_run.running() and not self.checking
+        self.changes.setVisible(show_update)
+        self.update_btn.setVisible(show_update)
+        self.app_check_btn.setEnabled(not self.proc and not self.checking and not self.studio_run.running())
+        self.check_btn.setEnabled(not busy and not self.runtime_checks)
+        self.channel.setEnabled(not busy and not self.checking)
+        self.poly_update.setEnabled(not installing and "poly" not in self.runtime_checks)
+        for button in (self.llama_update, self.llama_target):
+            button.setEnabled(not installing and not src and "llama" not in self.runtime_checks)
         for button in (self.choose_server, self.poly_folder, self.poly_install):
             button.setEnabled(not installing and not src)
-        reason = ("Wait for the current task to finish before installing or updating." if installing else
-                  "Stop the server to change the PolyStrata folder or llama-server." if src else "")
+        reason = ("Wait for downloads to finish before installing or updating." if self.downloading() else
+                  "Stop the server to update llama.cpp or change installations." if src else
+                  "Wait for the current task to finish before installing or updating." if busy and not (self.llama_run.running() or self.studio_run.running()) else "")
         self.runtime_note.setText(reason)
         self.runtime_note.setVisible(bool(reason))
         self.remove_btn.setEnabled(bool(c) and not busy)
@@ -2788,16 +2809,28 @@ class Manager(QWidget):
         return ROOT
 
     def runtime_page(self):
-        page, layout = pane("center", QLabel("Runtimes & updates", objectName="title"),
+        self.runtime_checks = set()
+        self.runtime_checked = None
+        header = QHBoxLayout()
+        header.addWidget(QLabel("Runtimes", objectName="title"), 1)
+        self.check_btn = QPushButton(icon("refresh"), " Check runtime updates")
+        self.check_btn.clicked.connect(self.check_runtimes)
+        header.addWidget(self.check_btn)
+        page, layout = pane("center", header,
                             QLabel("Choose which runtime to use for each model in My models.", objectName="muted"))
         self.runtime_note = QLabel(wordWrap=True, objectName="badge")
         layout.addWidget(self.runtime_note)
 
-        def section(name, description, *actions):
+        def section(name, *actions):
             layout.addSpacing(6)
             layout.addWidget(rule())
-            layout.addWidget(QLabel(name, objectName="blanktitle"))
-            layout.addWidget(QLabel(description, objectName="muted", wordWrap=True))
+            title = QHBoxLayout()
+            title.addWidget(QLabel(name, objectName="blanktitle"))
+            status = QLabel("Checking…", wordWrap=True, textFormat=Qt.TextFormat.RichText)
+            title.addWidget(status, 1)
+            layout.addLayout(title)
+            versions = QLabel(objectName="muted", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+            layout.addWidget(versions)
             detail = QLabel(objectName="file", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
             detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             layout.addWidget(detail)
@@ -2806,15 +2839,22 @@ class Manager(QWidget):
                 row.addWidget(action)
             row.addStretch()
             layout.addLayout(row)
-            return detail
+            return status, versions, detail
 
+        self.llama_target = QComboBox(accessibleName="llama.cpp version to install")
+        self.llama_target.hide()
+        self.llama_update = QPushButton("Update llama.cpp…", objectName="primary")
+        self.llama_update.clicked.connect(self.update_llama)
+        self.llama_update.hide()
         self.choose_server = QPushButton("Choose llama-server…")
         self.choose_server.clicked.connect(self.choose_llama)
         releases = QPushButton("View releases on GitHub ↗", objectName="linkbtn")
         releases.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://github.com/ggml-org/llama.cpp/releases")))
-        self.server_path = section("llama.cpp", "To install or update, extract a release and choose its llama-server file.",
-                                   self.choose_server, releases)
-        self.server_path.setText(llamacpp.executable() or "No llama-server found")
+        self.llama_status, self.llama_versions, self.server_path = section(
+            "llama.cpp", self.llama_target, self.llama_update, self.choose_server, releases)
+        self.llama_run = SetupRun(self.setup_log)
+        self.llama_run.hide()
+        layout.addWidget(self.llama_run)
 
         self.poly_update = QPushButton("Update PolyStrata")
         self.poly_update.clicked.connect(self.update_polystrata)
@@ -2844,31 +2884,16 @@ class Manager(QWidget):
             menu.addAction("Choose PolyStrata folder…", browse)
         else:
             self.poly_folder.clicked.connect(browse)
-        description = ("Updates apply only to this installation." if installed else
-                       "Install a copy managed by PolyStudio or choose an existing installation.")
-        folder = section("PolyStrata", description, self.poly_update, self.poly_install, self.poly_folder)
-        folder.setText(str(ROOT) if installed else "No installation selected")
+        self.poly_status, self.poly_versions, folder = section(
+            "PolyStrata", self.poly_update, self.poly_install, self.poly_folder)
+        self.poly_latest = None
+        self.poly_tested = f"Tested with PolyStudio · {updates.TESTED_POLY or 'No version recorded'}"
+        self.poly_versions.setText(self.poly_tested)
+        folder.setText(str(ROOT) if installed else "Choose an existing folder or install a copy managed by PolyStudio.")
         folder.setToolTip(f"Model folder · {data_dir(ROOT)}")
+        if not installed:
+            self.poly_status.setText("Not installed")
 
-        self.check_btn = QPushButton("Check for app updates")
-        self.check_btn.clicked.connect(self.check_updates)
-        self.update_btn = QPushButton("Update PolyStudio", objectName="primary")
-        self.update_btn.clicked.connect(self.update_studio)
-        self.update_btn.hide()
-        git = (STUDIO / ".git").exists()
-        self.check_btn.setVisible(git)
-        app_link = QPushButton("View releases on GitHub ↗", objectName="linkbtn")
-        app_link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://github.com/unadamlar/polystudio/releases")))
-        app_link.setVisible(not git)
-        self.update_note = section("PolyStudio", "Desktop app only. PolyStudio checks for updates every hour." if git else
-                                   "To update the desktop app, quit PolyStudio and install the new release.",
-                                   self.update_btn, self.check_btn, app_link)
-        self.update_note.setObjectName("muted")
-        self.update_note.setVisible(git)
-        self.changes = QPlainTextEdit(readOnly=True, accessibleName="Available PolyStudio changes")
-        self.changes.setMaximumHeight(110)
-        self.changes.hide()
-        layout.addWidget(self.changes)
         activity = QPlainTextEdit(readOnly=True, accessibleName="Activity")
         activity.setDocument(self.setup_log.document())
         activity.setFont(self.setup_log.font())
@@ -2894,7 +2919,7 @@ class Manager(QWidget):
             QMessageBox.warning(self, "PolyStudio", "Select an executable llama-server file.")
             return False
         llamacpp.set_executable(path)
-        self.server_path.setText(path)
+        self.check_llama()
         self.refresh_models()
         return True
 
@@ -2962,39 +2987,264 @@ class Manager(QWidget):
         self.notice.setText("Model added to My models.")
         self.notice.show()
 
+    def check_runtime_page(self, index):
+        if index == 3 and (self.runtime_checked is None or time.monotonic() - self.runtime_checked > 3600):
+            if not self.llama_run.running():
+                self.check_llama()
+            if not self.proc:
+                self.check_poly()
+            self.runtime_checked = time.monotonic()
+
+    def check_runtimes(self):
+        self.check_llama()
+        self.check_poly()
+        self.runtime_checked = time.monotonic()
+
+    def check_poly(self):
+        if not is_install(ROOT) or "poly" in self.runtime_checks:
+            return
+        self.runtime_checks.add("poly")
+        self.poly_latest = None
+        self.poly_versions.setText(self.poly_tested)
+        self.poly_status.setText("Checking…")
+        self.update_buttons()
+        root = ROOT
+
+        def installed(version):
+            local = version if isinstance(version, str) and version else "Version unknown"
+            update_status(self.poly_status, local, "Checking…")
+
+            def checked(result):
+                self.runtime_checks.discard("poly")
+                if isinstance(result, Exception):
+                    status = "Couldn’t check for updates"
+                else:
+                    status, self.poly_latest = result
+                    if self.poly_latest:
+                        latest = self.poly_latest if self.poly_latest.startswith("v") else f"commit {self.poly_latest[:9]}"
+                        self.poly_versions.setText(f"{self.poly_tested}      Latest · {latest}")
+                update_status(self.poly_status, local, status)
+                self.update_buttons()
+
+            self.background.run(lambda: updates.poly_status(root), checked)
+
+        self.background.run(lambda: updates.poly_version(root), installed)
+
+    def check_llama(self):
+        exe = llamacpp.executable()
+        self.checked_server = exe
+        self.server_path.setText(exe or "Choose an existing llama-server or install a build for this computer.")
+        self.llama_update.hide()
+        self.llama_target.clear()
+        self.llama_target.hide()
+        tested = f"Tested with PolyStudio · b{updates.TESTED_LLAMA} ({updates.LLAMA_TEST_SCOPE})"
+        self.llama_versions.setText(tested)
+        self.runtime_checks.add("llama")
+        self.llama_status.setText("Checking…")
+        self.update_buttons()
+
+        def installed(build):
+            if exe != self.checked_server:
+                return
+            local = f"b{build}" if isinstance(build, int) else "Version unknown" if exe else "Not installed"
+            update_status(self.llama_status, local, "Checking…")
+
+            def checked(result):
+                if exe != self.checked_server:
+                    return
+                self.runtime_checks.discard("llama")
+                if isinstance(result, Exception):
+                    status = "Couldn’t check for updates"
+                else:
+                    latest, self.llama_choices = result
+                    newer = isinstance(build, int) and latest > build
+                    status = "Update available" if newer else "Up to date" if build == latest else ""
+                    warning = "" if latest == updates.TESTED_LLAMA else " (untested)"
+                    self.llama_versions.setText(f"{tested}      Latest nightly · b{latest}{warning}")
+                    if newer or not exe:
+                        for version, packages in self.llama_choices.items():
+                            if packages and (not exe or version > build):
+                                label = "Tested" if version == updates.TESTED_LLAMA else "Latest"
+                                self.llama_target.addItem(f"b{version} · {label}", version)
+                    if self.llama_target.count():
+                        self.llama_target.setVisible(self.llama_target.count() > 1)
+                        self.llama_update.setText("Update llama.cpp…" if exe else "Install llama.cpp…")
+                        self.llama_update.show()
+                    elif newer:
+                        status += " · See releases for manual installation"
+                update_status(self.llama_status, local, status)
+                self.update_buttons()
+
+            self.background.run(lambda: updates.llama_release(build if isinstance(build, int) else None), checked)
+
+        if exe:
+            self.background.run(lambda: updates.llama_build(exe), installed)
+        else:
+            installed(None)
+
+    def update_llama(self):
+        build = self.llama_target.currentData()
+        choices = self.llama_choices[build]
+        exe = llamacpp.executable()
+        labels = [f"{name}  ·  {asset['size'] / 1e6:.0f} MB" for name, asset in choices.items()]
+        dialog = QInputDialog(self)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.setWindowTitle(self.llama_update.text().rstrip("…"))
+        warning = "" if build == updates.TESTED_LLAMA else "This nightly hasn’t been tested with PolyStudio.\n"
+        dialog.setLabelText(f"{warning}Choose a llama.cpp b{build} build for your hardware.\n"
+                            "PolyStudio will keep the previous files and use the new server.")
+        dialog.setComboBoxItems(labels)
+        dialog.setTextValue(labels[updates.preferred_build(exe, choices)])
+        dialog.setOkButtonText("Download and use")
+        if not dialog.exec() or self.srv.get("source") or self.busy() or self.downloading():
+            return
+        asset = list(choices.values())[labels.index(dialog.textValue())]
+        folder = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)) / "polystudio"
+
+        def finished(result):
+            if self.llama_run.stopping:
+                return
+            if isinstance(result, Exception):
+                QMessageBox.warning(self, "llama.cpp", f"Couldn’t install b{build}. Your selection is unchanged.\n{result}")
+            elif not self.srv.get("source") and exe == llamacpp.executable():
+                llamacpp.set_executable(result)
+                self.refresh_models()
+                self.check_llama()
+            else:
+                QMessageBox.information(self, "llama.cpp", f"Server selection changed. The new build is at {result}.")
+
+        self.fetch_release(self.llama_run, f"llama.cpp b{build}", functools.partial(updates.install_llama, folder, build, asset),
+                           finished)
+
+    def fetch_release(self, run, label, prepare, finished):
+        run.fetching, run.stopping = True, False
+        run.stop_btn.show()
+        run.set_step(f"Downloading {label}")
+        run.detail.clear()
+        run.bar.setRange(0, 0)
+        run.show()
+        self.update_buttons()
+
+        def progress(done, total):
+            run.progress.emit({"event": "progress", "label": label, "done_bytes": done, "total_bytes": total})
+            if done == total:
+                run.progress.emit({"event": "ok", "message": "Verifying the update…"})
+
+        def done(result):
+            run.fetching = False
+            run.hide()
+            self.update_buttons()
+            finished(result)
+
+        self.background.run(lambda: prepare(progress, lambda: run.stopping), done)
+
+    def setup_studio_dialog(self):
+        self.studio_dialog = QDialog(self, windowTitle="PolyStudio updates")
+        layout = QVBoxLayout(self.studio_dialog)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
+        title = QLabel("PolyStudio", objectName="title")
+        title.setFixedWidth(500)
+        layout.addWidget(title)
+        self.app_status = QLabel("Checking…", wordWrap=True, textFormat=Qt.TextFormat.RichText)
+        layout.addWidget(self.app_status)
+        self.channel = QComboBox(accessibleName="PolyStudio update source")
+        self.channel.addItems(["Releases", "Git commits"])
+        checkout = (STUDIO / ".git").exists()
+        self.channel.setVisible(checkout)
+        if checkout and QSettings("polystrata", "manager").value("studioUpdates") == "git":
+            self.channel.setCurrentIndex(1)
+        self.channel.activated.connect(self.change_channel)
+        self.update_btn = QPushButton("Update PolyStudio", objectName="primary")
+        self.update_btn.clicked.connect(self.update_studio)
+        self.update_btn.hide()
+        app_link = QPushButton("View releases on GitHub ↗", objectName="linkbtn")
+        app_link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"https://github.com/{updates.STUDIO_REPO}/releases")))
+        source = QLabel("Update source", objectName="caption")
+        source.setVisible(checkout)
+        row = QHBoxLayout()
+        row.addWidget(source)
+        row.addWidget(self.channel)
+        row.addStretch()
+        row.addWidget(app_link)
+        layout.addLayout(row)
+        self.update_note = QLabel(wordWrap=True, objectName="muted")
+        layout.addWidget(self.update_note)
+        self.release = self.pending_update = None
+        self.has_studio_update = False
+        self.studio_run = SetupRun(self.setup_log)
+        self.studio_run.hide()
+        layout.addWidget(self.studio_run)
+        self.changes = Readme(height_limit=230)
+        self.changes.setAccessibleName("Available PolyStudio changes")
+        self.changes.hide()
+        layout.addWidget(self.changes)
+        self.app_check_btn = QPushButton(icon("refresh"), " Check for updates")
+        self.app_check_btn.clicked.connect(self.check_updates)
+        close = QPushButton("Close")
+        close.clicked.connect(self.studio_dialog.reject)
+        close.setDefault(True)
+        actions = QHBoxLayout()
+        actions.addWidget(self.app_check_btn)
+        actions.addStretch()
+        actions.addWidget(close)
+        actions.addWidget(self.update_btn)
+        layout.addLayout(actions)
+
+    def change_channel(self):
+        QSettings("polystrata", "manager").setValue("studioUpdates", "git" if self.channel.currentIndex() else "releases")
+        self.check_updates()
+
     def check_updates(self):
-        if self.checking or self.proc or not (STUDIO / ".git").exists():
+        if self.checking or self.proc or self.studio_run.running():
             return
         self.checking = True
-        self.update_note.setText("Checking for updates…")
-        self.check_btn.setEnabled(False)
-        self.update_btn.setEnabled(False)
-        self.background.run(studio_changes, self.show_updates)
+        self.app_status.setText("Checking…")
+        self.update_buttons()
+        commits = self.channel.currentIndex()
+        checkout = (STUDIO / ".git").exists()
+        self.update_note.setText("Check the current branch for new commits. Updates use fast-forward only." if commits else
+                                 "Update this checkout to the latest published release." if checkout else
+                                 "PolyStudio checks hourly and asks before installing and restarting.")
 
-    def show_updates(self, changes):
+        def installed(version):
+            self.app_version = version or "Version unknown"
+            update_status(self.app_status, self.app_version, "Checking…")
+            check = studio_changes if commits else lambda: updates.studio_release(version, checkout)
+            self.background.run(check, self.show_updates)
+
+        self.background.run(lambda: updates.version(STUDIO), installed)
+
+    def show_updates(self, result):
         self.checking = False
-        failed = isinstance(changes, Exception)
-        available = bool(changes) and not failed
-        self.check_btn.setText("Retry check" if failed else "Check for app updates")
-        self.update_btn.setVisible(available)
-        self.changes.setPlainText(changes if available else "")
-        self.changes.setVisible(available)
-        self.available.setVisible(available)
-        if isinstance(changes, FileNotFoundError):
-            status = "Install Git to check for app updates"
-        elif isinstance(changes, subprocess.CalledProcessError) and "log" in changes.cmd:
-            status = "Couldn’t compare this branch with its upstream"
-        elif failed:
-            status = "Couldn’t fetch app updates. Check your connection and Git access."
+        self.release = None
+        changes = ""
+        if isinstance(result, Exception):
+            status = "Couldn’t check for updates"
+        elif self.channel.currentIndex():
+            changes = result
+            status = "Update available" if changes else "Up to date"
         else:
-            status = "Update available" if available else "Up to date"
-        self.update_note.setText(status if failed else f"{status} · Checked at {time.strftime('%H:%M')}")
+            status, self.release = result
+        update_status(self.app_status, self.app_version, status)
+        if self.release:
+            tag, _, notes = self.release
+            self.changes.show_markdown(f"### Release notes · {tag}\n\n{notes or 'No release notes published.'}",
+                                       f"https://github.com/{updates.STUDIO_REPO}/blob/{tag}/")
+        else:
+            self.changes.setPlainText(changes)
+        self.has_studio_update = bool(changes or self.release)
+        short = re.sub(r"-(\d+)-g[0-9a-f]+$", r" + \1", self.app_version)
+        self.studio_btn.setText(f"PolyStudio {short}" + ("\nUpdate available" if self.has_studio_update else ""))
+        self.studio_btn.setIcon(icon("update", ACCENT) if self.has_studio_update else icon("right", GREY))
         self.update_buttons()
 
     def update_polystrata(self):
         running = self.srv.get("loaded") if self.srv.get("runtime") != "llama.cpp" else None
 
         def after(code):
+            self.check_poly()
             if not code and "strata-poly was NOT updated" in self.setup_log.toPlainText():
                 QMessageBox.information(self, "PolyStudio", "PolyStrata kept the previous engine. See Activity for details.")
             if running and not code:
@@ -3004,13 +3254,57 @@ class Manager(QWidget):
                     if self.cur == running:
                         self.start()
 
-        if self.before_setup(f"Update PolyStrata in {ROOT}?"):
+        warning = "" if self.poly_latest and self.poly_latest == updates.TESTED_POLY else (
+            "\nCompatibility with this PolyStrata update hasn’t been verified.")
+        if self.before_setup(f"Update PolyStrata in {ROOT}?{warning}"):
+            self.poly_status.setText("Updating…")
             self.run("setup", ["--update"], "Update PolyStrata", then=after)
 
+    def download_studio(self, tag, asset):
+        parent = STUDIO.parents[2] if sys.platform == "darwin" else STUDIO.parent if WINDOWS else STUDIO
+        try:
+            work = Path(tempfile.mkdtemp(prefix=".polystudio-", dir=parent))
+        except OSError as e:
+            QMessageBox.warning(self, "PolyStudio", f"Can’t write to the installation folder.\n{e}")
+            return
+
+        # Closing mid-download can stop the event loop before finished runs.
+        cleanup = atexit.register(functools.partial(shutil.rmtree, work, ignore_errors=True))
+
+        def finished(result):
+            atexit.unregister(cleanup)
+            installed = False
+            try:
+                if self.studio_run.stopping:
+                    return
+                if isinstance(result, Exception):
+                    QMessageBox.warning(self, "PolyStudio", f"Couldn’t prepare the update.\n{result}")
+                elif QMessageBox.question(self, "PolyStudio", f"Install PolyStudio {tag} and restart the app now?") \
+                        == QMessageBox.StandardButton.Yes:
+                    self.pending_update = result
+                    installed = self.close()  # Check for unsaved edits before replacing files.
+            finally:
+                self.pending_update = None
+                if installed or not any(work.glob("previous-*")):
+                    cleanup()
+
+        self.fetch_release(self.studio_run, f"PolyStudio {tag}", functools.partial(updates.stage_studio, work, tag, asset),
+                           finished)
+
     def update_studio(self):
+        args = ["-C", str(STUDIO), "pull", "--ff-only"]
+        if not self.channel.currentIndex():
+            if not self.release:
+                return
+            tag, asset, _ = self.release
+            if asset:
+                return self.download_studio(tag, asset)
+            ref = f"refs/tags/{tag}"
+            args.extend(["--no-rebase", f"https://github.com/{updates.STUDIO_REPO}.git", f"{ref}:{ref}"])
+
         def after(code):
             if code:
-                self.update_note.setText("Update failed. See the log below.")
+                self.update_note.setText("Update failed. See Activity in the main window for details.")
                 return
             if studio_code() != STUDIO_CODE and QMessageBox.question(
                     self, "PolyStudio", "PolyStudio was updated. Restart it now?") == QMessageBox.StandardButton.Yes:
@@ -3020,7 +3314,7 @@ class Manager(QWidget):
             self.check_updates()
 
         self.update_note.setText("Updating PolyStudio…")
-        self.run("git", ["-C", str(STUDIO), "pull", "--ff-only"], "Update PolyStudio", refresh=False, then=after)
+        self.run("git", args, "Update PolyStudio", refresh=False, then=after)
 
     def add_model(self):
         path, _ = QFileDialog.getOpenFileName(self, "First file of the model (…-00001-of-0000N.gguf or a single .gguf)",
@@ -3083,12 +3377,12 @@ class Manager(QWidget):
         return True
 
     def closeEvent(self, e):
-        active = [run for run in (self.pictures_run, *self.discover.runs.values()) if run.running()]
+        active = [run for run in (self.pictures_run, self.llama_run, self.studio_run, *self.discover.runs.values()) if run.running()]
         if active:
             n = len(active)
             what = "A download or setup is" if n == 1 else f"{n} downloads or setups are"
             if QMessageBox.question(self, "PolyStudio", f"{what} still running. Stop {'it' if n == 1 else 'them'} and close? "
-                                    "Downloading again later continues where it stopped.") != QMessageBox.StandardButton.Yes:
+                                    "Model downloads can resume later.") != QMessageBox.StandardButton.Yes:
                 e.ignore()
                 return
             for run in active:
@@ -3101,6 +3395,14 @@ class Manager(QWidget):
         st.setValue("geometry", self.saveGeometry())
         st.setValue("split", self.split.saveState())
         st.setValue("vsplit", self.vsplit.saveState() if self.log_toggle.isChecked() else self.open_log_state)
+        if self.pending_update:
+            st.sync()
+            try:
+                updates.install_studio(STUDIO, self.pending_update)
+            except (OSError, ValueError) as error:
+                QMessageBox.warning(self, "PolyStudio", f"Couldn’t install the update.\n{error}")
+                e.ignore()
+                return
         e.accept()
 
 

@@ -35,6 +35,7 @@ def icon(name, colour="#c4c6c7"):
         "download": "M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5",
         "benchmark": "M3 19a10 10 0 1 1 18 0M12 14l5-6M5 14h1M12 6v1M18 14h1",
         "refresh": "M20 10a8 8 0 1 0-1 7M20 4v6h-6",
+        "runtime": "M5 5h14v14H5z M9 9h6v6H9z M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3",
         "update": "M12 21V8m-5 5 5-5 5 5M4 3h16",
         "remove": "M4 12h16",
         "start": "M6 4v16l13-8z",
@@ -140,6 +141,9 @@ QPushButton#flat:hover, QPushButton#nav:hover { background: #252728; color: whit
 QPushButton#flat:disabled { color: #747779; }
 QPushButton#nav { font-weight: 600; }
 QPushButton#nav:checked { background: #303234; color: #ffab80; }
+QPushButton#studioVersion { text-align: left; padding: 6px 10px; font-size: 9pt; border: none;
+    background: transparent; color: #a4a7a9; }
+QPushButton#studioVersion:hover, QPushButton#studioVersion:focus { background: #252728; color: white; }
 QPushButton#family { text-align: left; padding: 0 5px; background: transparent; border: none;
     color: #a4a7a9; font-size: 8pt; font-weight: 700; }
 QPushButton#family:hover, QPushButton#family:focus { background: #27292a; color: white; }

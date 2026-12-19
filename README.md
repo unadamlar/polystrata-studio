@@ -18,8 +18,8 @@ Windows and macOS builds include Python and the app dependencies. Both are unsig
 
 ## Run your first model
 
-1. Open **Runtimes & updates** and set up one runtime.
-   - **llama.cpp** — Extract a [build for your hardware](https://github.com/ggml-org/llama.cpp/releases) and use **Choose llama-server…** to select the executable. PolyStudio also looks on your `PATH`.
+1. Open **Runtimes** and set up one runtime.
+   - **llama.cpp** — Choose **Install llama.cpp** and pick a build for your hardware. In PolyStudio 0.1.0, extract a [llama.cpp build](https://github.com/ggml-org/llama.cpp/releases) first. Use **Choose llama-server…** to select an existing executable. PolyStudio also looks on your `PATH`.
    - **PolyStrata** — Choose **Install PolyStrata…** or select an existing installation. Its catalog recommends model sizes based on your hardware.
 2. Open **Download models** to search Hugging Face and choose a size. Already have a model? Use **Import GGUF…** and select the first file if the model is split into parts.
 3. In **My models**, select the model and click **Start**. Once the server is ready, click **Open chat** to chat in your browser.
@@ -36,7 +36,7 @@ To compare runtimes, add settings for the second runtime under **My models**. Ru
 
 ## Updates
 
-To update PolyStudio, quit the app and install the latest release. Manage your runtimes under **Runtimes & updates**.
+PolyStudio checks GitHub for new releases at startup and once an hour. Click the PolyStudio version at the bottom of the sidebar to read release notes, check for updates or update and restart the app. Manage llama.cpp and PolyStrata separately in **Runtimes**. If you have 0.1.0, install the next release manually once to get the updater.
 
 ## Run from source
 
@@ -46,6 +46,8 @@ With Python 3.10 or later, run these commands from the repository folder in a vi
 python3 -m pip install PyQt6 psutil
 python3 manager.py
 ```
+
+Git checkouts can also select **Git commits** as the update source.
 
 PolyStudio is an independent project.
 

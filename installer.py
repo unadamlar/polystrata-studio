@@ -329,18 +329,23 @@ def repo_readme(repo):
 
 
 class Readme(QTextBrowser):
-    def __init__(self):
+    def __init__(self, *, height_limit=None):
         super().__init__(openLinks=False)
-        self.setObjectName("readme")
+        self.height_limit = height_limit
         self.anchorClicked.connect(self.follow)
-        self.document().setDocumentMargin(2)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        if height_limit:
+            self.document().setDocumentMargin(10)
+        else:
+            self.setObjectName("readme")
+            self.document().setDocumentMargin(2)
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setMinimumHeight(80)
         self.document().documentLayout().documentSizeChanged.connect(self.fit_height)
 
     def fit_height(self, *_):
-        self.setFixedHeight(max(80, int(self.document().size().height()) + 2))
+        height = max(80, int(self.document().size().height()) + 2)
+        self.setFixedHeight(min(height, self.height_limit) if self.height_limit else height)
 
     def loadResource(self, kind, url):
         return None  # never load embedded resources from an upload
@@ -355,9 +360,9 @@ class Readme(QTextBrowser):
         cursor.select(QTextCursor.SelectionType.Document)
         cursor.mergeCharFormat(fmt)
 
-    def show_card(self, repo, md):
+    def show_markdown(self, md, base_url):
         doc = self.document()
-        doc.setBaseUrl(QUrl(f"{HF}/{repo}/blob/main/"))
+        doc.setBaseUrl(QUrl(base_url))
         flags = QTextDocument.MarkdownFeature
         doc.setUndoRedoEnabled(False)
         doc.setMarkdown(md, flags.MarkdownDialectGitHub | flags.MarkdownNoHTML)
@@ -365,6 +370,7 @@ class Readme(QTextBrowser):
         edit.beginEditBlock()  # one relayout for all the styling edits, not one per edit
         self.style(doc)
         edit.endEditBlock()
+        self.moveCursor(QTextCursor.MoveOperation.Start)
         self.verticalScrollBar().setValue(0)
 
     @staticmethod
@@ -782,10 +788,12 @@ class SetupRun(QWidget):
                 self.last = (e.get("label"), now, done)
             label, t0, d0 = self.last
             speed = (done - d0) / max(now - t0, 1e-3)
-            eta = f", {int((total - done) / speed // 60)} min left" if speed > 1e5 and done < total else ""
+            minutes = int((total - done) / speed // 60) if speed > 1e5 else 0
+            eta = f", {minutes} min left" if minutes else ""
+            scale, unit = (1e9, "GB") if total >= 1e9 else (1e6, "MB")
             self.bar.setRange(0, 1000)
             self.bar.setValue(int(1000 * done / total))
-            self.detail.setText(f"{label}: {done / 1e9:.1f} of {total / 1e9:.1f} GB"
+            self.detail.setText(f"{label}: {done / scale:.1f} of {total / scale:.1f} {unit}"
                                 + (f" · {speed / 1e6:.0f} MB/s{eta}" if speed > 1e5 else ""))
         elif kind in ("ok", "warning"):
             self.detail.setText(("Note: " if kind == "warning" else "") + e.get("message", ""))
@@ -1437,7 +1445,7 @@ class Discover(QWidget):
         if current and current.isHidden():
             self.families.setCurrentRow(-1)
         if not llamacpp.executable() and not self.ps_installed:
-            self.prompt.setText("Open Runtimes & updates to choose llama-server or install PolyStrata.\n"
+            self.prompt.setText("Open Runtimes to choose llama-server or install PolyStrata.\n"
                                 "You can browse models before choosing a runtime.")
         elif not words:
             self.prompt.setText("Search Hugging Face or select a model to compare sizes and runtimes.\n"
@@ -1766,7 +1774,7 @@ class Discover(QWidget):
             if isinstance(md, Exception) or not md:
                 self.readme.note(f"README unavailable for {repo}. {md}")
                 return
-            self.readme.show_card(repo, md)
+            self.readme.show_markdown(md, f"{HF}/{repo}/blob/main/")
         self.background.run(lambda: repo_readme(repo), done)
 
     def selected(self):

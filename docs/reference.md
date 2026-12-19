@@ -1,60 +1,70 @@
-# PolyStrata Studio reference
+# PolyStudio reference
 
 Details behind the [README](../README.md).
 
 ## Models
 
+Choose a configuration below the model list to edit its settings or start it. Use **Add llama.cpp configuration…** or **Add PolyStrata configuration…** to run the same GGUF with a second runtime. Each runtime must support the model architecture and quantization.
+
+### llama.cpp
+
+Use **Runtimes → Choose llama-server…** if the executable is outside your PATH. Keep the libraries from the same release alongside the executable. To update, extract a newer build and select its server. The Studio update button leaves llama.cpp alone.
+
+New llama.cpp configurations use `127.0.0.1:8081` by default. For vision models, select a matching local mmproj file under **Pictures**. Settings live under `$XDG_CONFIG_HOME/polystudio/llama.cpp/` on Linux, separate from the model files. If you have an older PolyStrata Studio installation, your PolyStrata settings, model order and benchmark history stay in place.
+
 ### Download models
 
-The page lists every model PolyStrata's setup offers, with its download size, the RAM it wants and whether it fits this machine. Setup's recommendation for this machine is marked; choose **Why this model?** to see how it was picked alongside the size table.
+The download page lists featured GGUF models first, then Hugging Face search results. When PolyStrata is installed, the optional PolyStrata catalog follows. No model is preselected. Choose **Download with llama.cpp** or **Download with PolyStrata** to download the model for that runtime.
 
-- **Search** filters the catalog immediately and, after a short pause, queries Hugging Face for up to 50 GGUF results. **Unsupported by PolyStrata** means the installed version doesn't recognize the architecture listed on Hugging Face. You can still read the model card and see file sizes. For results outside the catalog, use **Check with PolyStrata** on the file you want before downloading it.
+The **PolyStrata catalog** lists that runtime’s setup options. Select its recommended size and choose **Why PolyStrata recommends this size** for the reasoning. For direct GGUF downloads, use the Hugging Face results. Changing the runtime there applies to all sizes of the selected upload.
+
+- **Search** filters results and searches Hugging Face for GGUF files. Use llama.cpp for models outside PolyStrata's supported families. Availability on Hugging Face does not guarantee that the installed server can run a file. For PolyStrata, check custom files with **Check with PolyStrata** before downloading.
 - **Sizes** are ordered by download size. Switching pages keeps the selected model, size and context. If a search hides the selected model, pick a visible result to enable installation again.
 - **Download options** also lists the other complete GGUF variants in the linked Hugging Face repositories. Split files appear as one download. Custom variants have estimated RAM needs and may not run with PolyStrata, so check them first.
+- **Reuse in PolyStrata** is for other PolyStrata installations.
 - **The repository README** flows below the options on the same scrolling page. The repository link opens the original page, including its images.
 - **Import GGUF** adds a local `.gguf` file without downloading it again.
 
-Downloads run side by side: start another model while one is downloading. Each has its own progress row and Stop button at the bottom of the page (two rows show at a time, more scroll). While downloads run you can still start or stop models and change settings; updates, engine switches, picture setup and benchmarks wait for them to finish. Stopping a download is safe: starting it again continues where it stopped.
+Downloads run side by side. Start another model while one is downloading. Each has its own progress row and Stop button at the bottom of the page (two rows show at a time, more scroll). While downloads run you can still start or stop models and change settings. Updates, engine switches, picture setup and benchmarks wait for them to finish. Stopping a download is safe. Starting it again continues where it stopped.
 
-### Uncensored models
+### Hugging Face uploads
 
-The same page lists uncensored versions of PolyStrata's models from Hugging Face (searches for uncensored, abliterated and heretic GGUFs), most downloaded first, each with a link to its Hugging Face page. These are community uploads that PolyStrata's authors haven't tested.
+PolyStudio groups complete sets of GGUF shards, checks downloaded files against available SHA-256 checksums and stores them under `community/<owner>--<repo>/` in the model folder. It registers a llama.cpp configuration directly or runs PolyStrata setup for a PolyStrata configuration.
 
-- **Check with PolyStrata** reads the files' headers (a few MB) with PolyStrata's own `strata_inspect.py` and says whether PolyStrata runs it.
-- The download is checked against the checksums Hugging Face lists, and continues where it stopped if interrupted.
-- Files go to `community/<owner>--<repo>/` in the model folder, and PolyStrata's setup installs them with `--custom-gguf`.
+The optional **Uncensored · Community uploads** list searches Hugging Face for variants of models in the PolyStrata catalog. Check the uploader and repository before downloading.
 
 ### My models
 
 - Click a family heading to collapse or expand it. Drag the heading to move the whole family, even when collapsed.
-- Drag a model within its family to reorder it. Dragging it over another family moves the outlined group; the orange line marks the drop position. Studio remembers the order and collapsed families.
+- Drag a model within its family to reorder it. Dragging it over another family moves the outlined group. The orange line marks the drop position. Studio remembers the order and collapsed families.
 - Configurations that use the same model files share one row. Choose the configuration below the list to edit or start it. Removing one leaves the others intact.
 - Right-click a model for start, stop, chat, folder, copying paths, choosing its configuration and removing it.
 
 ### Run models
 
-Models run as a systemd user service (`systemctl --user status polystrata`), or as a background process where there is no systemd (and on Windows) that keeps running when the app closes. Studio also sees a server that was started outside it, and shows which model is loaded and whether it is busy. Click a log tab under the model details to open it; the arrow collapses the logs.
+The header shows the running model, runtime, status and API address. Selecting another configuration lets you edit it while the current server continues running. **Server log** shows server output. **Activity** shows downloads, runtime setup and updates.
 
-Other things on the model page:
+On Linux, PolyStudio uses a systemd user service when available. It keeps the existing service name `polystrata` for both runtimes. Otherwise it starts a background process. The server can keep running after you close the app. PolyStudio can also detect a PolyStrata server started outside the app.
 
 - **Model info:** name, architecture, size, experts, layers, quantization, the file's suggested sampling settings and its licence, read from the GGUF file.
-- **Reading pictures:** for models that can read pictures, the **Reads pictures** switch turns it on or off. The first time, it downloads the picture encoder and compiles the picture reader; after that it is instant for every model of that kind, fine-tunes such as uncensored versions included.
+- **Reading pictures:** In PolyStrata, for models that can read pictures, the **Reads pictures** switch turns it on or off. The first time, PolyStrata downloads the picture encoder and compiles the picture reader. After that it is instant for every model of that kind, fine-tunes such as uncensored versions included. For llama.cpp, select a matching local mmproj file under **Pictures** instead.
 - **Moved model files:** if a model's files are no longer where its settings say, Studio searches the home folder and mounted drives and points the settings at the new place.
 
 ## Settings
 
 Each setting is explained, with its default and a recommendation where there is one, and is highlighted when changed.
 
-- **Finding things.** Ctrl+F finds settings even in collapsed sections; clearing the search restores the sections you had open. **Advanced** shows internal tuning, sub-settings and troubleshooting switches. **Changed** shows values that differ from defaults, including saved values.
-- **Saving.** The sidebar marks unsaved edits. Ctrl+S saves only on My models. PolyStrata reads a model's settings when it starts, so while that model is running a bar above its settings says when the settings on screen, or saved since it started, aren't in use yet, with a button that saves and restarts it.
-- **Machine-aware defaults.** CPU threads, VRAM left free and the context the model file allows are worked out for the machine and the selected model. Settings that only some models have show only for those models, and only the conversation memory formats the selected model and graphics card take are offered.
-- **Presets.** The **Presets** button saves the settings you changed to a JSON file (in `~/.config/polystrata/presets/` by default), and loads one: it puts a preset's settings on screen for the selected model, every other setting back to its default, ready to save. Settings the model doesn't have, and values that don't fit, are left out, and the app says which. The API key and extra model names are never put in a preset. The files are plain JSON, so you can edit or share them.
+- **Finding things.** Ctrl+F finds settings even in collapsed sections. Clearing the search restores the sections you had open. **Advanced** (PolyStrata only) shows internal tuning, sub-settings and troubleshooting switches. **Changed** shows values that differ from defaults, including saved values.
+- **Saving.** Ctrl+S saves changes on My models. Restart a running model to use its new settings.
+- **Presets.** Save and load JSON presets within the same runtime. Loading a preset previews its settings before you save them. On Linux, llama.cpp presets default to `~/.config/polystudio/llama.cpp/presets/` and existing PolyStrata presets remain in `~/.config/polystrata/presets/`. PolyStudio omits API keys and aliases. For llama.cpp it also leaves extra command-line flags out of presets.
 
-### Recommendations
+### llama.cpp settings
 
-Studio labels its own suggestions separately from PolyStrata guidance and Qwen4 model-card values. It shows the last setup values for context length, conversation memory format and small-card settings when recorded. **Not recommended** lists differences from specific suggested values; setup history and conditional tips do not count as differences.
+Adjust context size, GPU layers, CPU threads, batch sizes, flash attention, a vision projector and the local port. Use **Other engine flags** for additional options supported by your installed server.
 
-### What you can tune
+### PolyStrata settings and recommendations
+
+PolyStudio shows options for the selected model and hardware. **Not recommended** lists differences from specific suggested values. The last setup values are shown separately for reference. Studio suggestions, PolyStrata guidance and Qwen4 model-card values have separate labels.
 
 | Area | What it covers |
 | --- | --- |
@@ -64,7 +74,7 @@ Studio labels its own suggestions separately from PolyStrata guidance and Qwen4 
 | Structured replies | Supported engines can constrain JSON and tool calls while generating a reply. Advanced settings let you disable XGrammar, trace engine activity in the monitor or reserve room for the final answer. |
 | Inkling 2 | Parallel replies require fp16 or supported fp8, with no external drafter or layer split. Studio shows the attention and loop settings that setup uses on smaller cards. The experimental GPU scheduling switch is under Advanced on supported NVIDIA and Apple Silicon installs; leave it off for normal use. |
 
-### Save chat cache to disk
+### PolyStrata chat cache
 
 Choose a private background chat cache folder under **Reusing earlier prompts**, then save and restart. On supported engines, the sidebar button saves eligible completed chats for the running model and reports how many it skipped. It also works with a configured overflow folder.
 
@@ -73,7 +83,7 @@ Choose a private background chat cache folder under **Reusing earlier prompts**,
 
 ## Benchmark a model
 
-Open **Benchmarks** and pick an installed model from the dropdown. Choose **Short** (about 512 prompt tokens), **Long** (about 8,192), or **Both**. Open **Options** to adjust prompt sizes, output limit and runs, or add a benchmark name and a short note.
+Open **Benchmarks** and pick a model and runtime from the dropdown. Choose **Short** (about 512 prompt tokens), **Long** (about 8,192), or **Both**. Open **Options** to adjust prompt sizes, output limit and runs, or add a benchmark name and a short note.
 
 1. Click **Start and benchmark** to load the model and run the test. If a different model is running, **Switch and benchmark** stops it first. If your model is ready, click **Run benchmark**.
 2. Studio warms up once, then runs each selected size three times by default. Each prompt asks for a report from field notes and starts with a fresh project ID so the previous prompt isn't reused. The model's context setting stays unchanged.
@@ -92,7 +102,7 @@ Expand a summary to see the individual runs behind each median.
 
 **History**
 
-- Studio saves each completed run and every name or note edit locally, even if you cancel the remaining runs. History reopens newest first.
+- Studio saves each completed run and every name or note edit locally, even if you cancel the remaining runs. History reopens newest first. New benchmarks record the runtime, reported build, GGUF filename, quantization when identifiable and loaded context length.
 - To change a name or note later, select the benchmark and click **Edit name and note…**. Expand a context and select a run to annotate just that repetition.
 - **Copy results** copies the full history, including names and notes.
 - Select any row and click **Delete benchmark…** to permanently remove that benchmark with all its runs and notes. Finish or cancel an active benchmark before deleting it.
@@ -102,9 +112,9 @@ Expand a summary to see the individual runs behind each median.
 
 Studio can download its own copy of PolyStrata from GitHub on demand. It clones the repository into a folder you pick, then runs PolyStrata's own setup check, which also prepares its Python environment. If git or Python's venv module is missing, the app shows the command that installs it on your distro.
 
-To switch installations, stop the server and open **Engine** in the sidebar: pick an installation, browse for an existing checkout or install a Studio-managed copy. Each has its own engine, Python environment and model settings.
+To switch installations, stop the server and open **Runtimes** in the sidebar: pick an installation, browse for an existing checkout or install a Studio-managed copy. Each has its own engine, Python environment and model settings.
 
-Both use the same default model folder. Under **Download models → Reuse model**, pick a GGUF from the other installation to create local settings without copying or downloading the model. Studio shows this menu when it finds complete GGUFs you haven't added yet. Leave the files in place so both installations can use them.
+PolyStudio reuses existing model folders. New installations without an existing location default to `~/PolyStudio/models/`. Under **Download models → Reuse in PolyStrata**, pick a GGUF from the other installation to create local settings without copying or downloading the model. Studio shows this menu when it finds complete GGUFs you haven't added yet. Leave the files in place so both installations can use them.
 
 At startup, Studio checks these locations in order:
 
@@ -114,20 +124,24 @@ At startup, Studio checks these locations in order:
 4. `~/PolyStrata`, `~/polystrata`, `~/models/PolyStrata` and `~/.local/share/PolyStrata`
 5. The Studio-managed copy
 
-If none is found, it offers to install PolyStrata, or to choose the folder of an install that's somewhere else.
+If none is found, Studio opens without PolyStrata. You can add it later under **Runtimes**.
 
-### Updates
+## Updates
 
-Studio checks GitHub every hour. The update button updates the selected PolyStrata installation and Studio, then offers to restart Studio if it changed.
+- **Update PolyStudio** updates only the desktop app. Git checkouts check for changes hourly and offer a restart after an update.
+- **Runtimes → Get or update llama.cpp** opens the releases page. Extract a build and select its executable with **Choose llama-server…**.
+- **Runtimes → Update PolyStrata** updates the selected PolyStrata installation separately.
 
 ## Internals
+
+For llama.cpp, PolyStudio starts `llama-server` with the selected GGUF and a local address. It uses `/health`, `/props` and `/slots` to identify the running model, check its loaded context and show activity.
 
 <details>
 <summary><b>How Studio talks to PolyStrata</b></summary>
 
 <br>
 
-The app keeps no model list or install logic of its own. It uses what PolyStrata provides:
+For PolyStrata profiles, Studio uses the following resources.
 
 - `setup.sh` (with `--output jsonl` for installs), on Windows `START-HERE.bat` and then `terminal\setup.py` with PolyStrata's own Python;
 - the model catalog of PolyStrata's MCP server (`terminal/tools/strata_mcp.py`), and setup's own tables for each model's links;
@@ -147,10 +161,12 @@ Studio reads engine flags and server settings from the model's run config. It ch
 
 | File | What it is |
 | --- | --- |
+| `llamacpp.py` | llama-server discovery and local configurations |
+| `model_files.py` | GGUF files and shards shared across configurations |
 | `manager.py` | the main window: models, run controls, settings, logs |
 | `benchmark.py` | prompt sizing, speed measurements and benchmark results |
 | `schema.py` | every setting: its flag, explanation, default and recommendation |
-| `installer.py` | the install screen and the Download models page |
+| `installer.py` | model discovery, downloads and PolyStrata installation |
 | `look.py` | the shared theme, icons, artwork and model lists |
 | `install.sh` | adds the app to the app menu |
 
@@ -159,7 +175,7 @@ For testing, `POLYSTRATA_UNIT` changes the systemd unit name the app uses (defau
 </details>
 
 <details>
-<summary><b>Recommendation sources</b></summary>
+<summary><b>PolyStrata recommendation sources</b></summary>
 
 <br>
 

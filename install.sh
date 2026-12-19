@@ -1,5 +1,5 @@
 #!/bin/sh
-# Adds PolyStrata Studio to this user's app menu (no root needed). Run it again after moving this folder.
+# Adds PolyStudio to this user's app menu (no root needed). Run it again after moving this folder.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -19,8 +19,8 @@ cp "$here/polystrata-studio.svg" "$data/icons/hicolor/scalable/apps/"
 cat > "$data/applications/polystrata-studio.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=PolyStrata Studio
-Comment=Start, stop, configure and update local PolyStrata models
+Name=PolyStudio
+Comment=Run and benchmark local models with llama.cpp and PolyStrata
 Exec=python3 "$here/manager.py"
 Icon=polystrata-studio
 Categories=Utility;
@@ -28,4 +28,4 @@ Terminal=false
 EOF
 command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 >/dev/null 2>&1 || true
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$data/applications" 2>/dev/null || true
-echo "Installed: \"PolyStrata Studio\" is in the app menu (runs $here/manager.py)."
+echo "Installed: \"PolyStudio\" is in the app menu (runs $here/manager.py)."

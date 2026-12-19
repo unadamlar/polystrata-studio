@@ -1,4 +1,4 @@
-"""Speed tests against the local PolyStrata server."""
+"""Speed tests against the running local server."""
 import json
 import math
 import random
@@ -33,6 +33,7 @@ from PyQt6.QtWidgets import (
 )
 
 from look import GREEN, GREY, icon
+from model_files import QUANT_IN_NAME, model_path
 
 HEADERS = ["Context", "Prefill\ntok/s", "Generation\ntok/s", "Overall\ntok/s", "Prompt", "Cached", "Output", "Total", "Time"]
 HISTORY = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)) / "polystrata-studio" / "benchmarks"
@@ -86,12 +87,12 @@ class Benchmarks(QWidget):
         grid.setVerticalSpacing(6)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
-        self.model = QComboBox(placeholderText="Choose a model", accessibleName="Model")
+        self.model = QComboBox(placeholderText="Choose a configuration", accessibleName="Model and runtime")
         self.model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.model.currentIndexChanged.connect(self.pick_model)
         self.details = QLabel(objectName="muted")
         model_head = QHBoxLayout()
-        model_head.addWidget(QLabel("Model"), 1)
+        model_head.addWidget(QLabel("Model and runtime"), 1)
         model_head.addWidget(self.details)
         grid.addLayout(model_head, 0, 0)
         grid.addWidget(self.model, 1, 0)
@@ -242,7 +243,7 @@ class Benchmarks(QWidget):
                                     "Each run is saved here.")
         else:
             self.blank_title.setText("Nothing to benchmark yet")
-            self.blank_text.setText("Download a model to measure how fast it reads a prompt "
+            self.blank_text.setText("Download a model or import a GGUF to measure how fast it reads a prompt "
                                     "and writes a reply on this machine.")
 
     def save_group(self, group):
@@ -342,7 +343,7 @@ class Benchmarks(QWidget):
         self.details.setText("  ·  ".join(x for x in (state, f"{limit:,} token window" if limit else "") if x))
         self.run.setText(action)
         if not path:
-            problem = "Choose a model to benchmark." if self.model.count() else "Install a model to get started."
+            problem = "Choose a model to benchmark." if self.model.count() else "Choose Download models to search or import a GGUF."
         elif self.host.busy():
             problem = "Wait for Studio to finish its current task."
         elif self.host.downloading():
@@ -392,7 +393,14 @@ class Benchmarks(QWidget):
         if problem := self.size_problem(limit):
             self.finish(problem)
             return
-        self.details.setText(f"{limit:,} token window" if limit else "")
+        gguf = Path(model_path(config) or "").name
+        quant = QUANT_IN_NAME.search(gguf)
+        runtime = config.get("runtime", "PolyStrata")
+        version = self.server.get("version") or ""
+        self.meta = {"runtime": runtime, "version": version, "gguf": gguf,
+                     "quant": quant[1] if quant else "", "context": limit}
+        context_text = f"{limit:,} token window" if limit else ""
+        self.details.setText("  ·  ".join(x for x in (runtime, version, context_text) if x))
         self.identity = (self.server["since"], self.server["port"], health["model"])
         self.pending = self.selected()
         self.step = "Warming up…"
@@ -491,9 +499,15 @@ class Benchmarks(QWidget):
     def record(self, data, elapsed):
         sample = measurement(data, elapsed)
         if self.group is None:
-            title = f"{self.model.currentText()}  ·  {time.strftime('%Y-%m-%d %H:%M:%S')}  ·  up to {self.output.value()} output tokens"
+            limit = self.meta["context"]
+            context = f"{limit:,} token context" if limit else ""
+            label = self.model.currentText()
+            quant = self.meta["quant"]
+            title = "  ·  ".join(part for part in (
+                label, self.meta["version"], quant if quant.lower() not in label.lower() else "", context,
+                time.strftime("%Y-%m-%d %H:%M:%S"), f"up to {self.output.value()} output tokens") if part)
             self.group = self.add_group(HISTORY / f"{time.time_ns()}.json", {
-                "title": title, "name": self.run_name.text(), "note": self.note.text(), "contexts": []})
+                **self.meta, "title": title, "name": self.run_name.text(), "note": self.note.text(), "contexts": []})
             self.run_name.clear()
             self.note.clear()
             self.results.setCurrentItem(self.group)
@@ -512,6 +526,7 @@ class Benchmarks(QWidget):
 
     def add_group(self, path, entry):
         group = QTreeWidgetItem([entry["title"]])
+        group.setToolTip(0, entry.get("gguf", ""))
         group.path, group.entry = path, entry
         self.label_result(group, entry["name"], entry["note"])
         for context in entry["contexts"]:

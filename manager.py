@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PolyStrata manager: start and stop models, edit every setting with explanations, update PolyStrata."""
+"""PolyStudio desktop model manager."""
 import functools
 import json
 import mmap
@@ -16,23 +16,22 @@ import urllib.request
 from pathlib import Path
 
 import psutil
-from PyQt6.QtCore import QEvent, QProcess, QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
-from PyQt6.QtGui import QDesktopServices, QDoubleValidator, QFontDatabase, QIcon, QIntValidator, QKeySequence, QShortcut, QTextCursor
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+from PyQt6.QtCore import QEvent, QProcess, QRegularExpression, QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
+from PyQt6.QtGui import (QDesktopServices, QDoubleValidator, QFontDatabase, QIcon, QIntValidator, QKeySequence,
+                         QRegularExpressionValidator, QShortcut, QTextCursor)
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
                              QLayout, QLineEdit, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout,
                              QWidget, QWIDGETSIZE_MAX)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import llamacpp  # noqa: E402
+from model_files import QUANT_IN_NAME, SHARD, model_key, model_path, shards  # noqa: E402
 from benchmark import Benchmarks  # noqa: E402
-from schema import INKLING, INKLING_BELL, NOT_SHOWN, QWEN4, QWEN4_SAMPLING, SECTIONS, SETUP_FLAGS  # noqa: E402
+from schema import INKLING, INKLING_BELL, LLAMA_SECTIONS, NOT_SHOWN, QWEN4, QWEN4_SAMPLING, SECTIONS, SETUP_FLAGS  # noqa: E402
 from installer import (NO_WINDOW, POLY_SETTINGS, WINDOWS, Background, Discover, SetupRun, Welcome,  # noqa: E402
-                       data_dir, interrupt, managed_root, start_setup, venv_python)
+                       data_dir, interrupt, is_install, managed_root, start_setup, venv_python)
 from look import ACCENT, AMBER, GREEN, GREY, RED, InstalledModels, ModelList, icon, style  # noqa: E402
-
-
-def is_install(d):
-    return (Path(d) / "terminal" / "serve" / "server.py").is_file()
 
 
 def installations():
@@ -57,7 +56,7 @@ def find_root():
 
 ROOT = find_root() or Path.home() / "PolyStrata"
 TERM = ROOT / "terminal"
-STUDIO = Path(__file__).resolve().parent             # this app's own clone, updated with PolyStrata
+STUDIO = Path(__file__).resolve().parent             # this app’s own clone
 
 
 def set_root(d):
@@ -74,6 +73,8 @@ def set_root(d):
 UNIT = os.environ.get("POLYSTRATA_UNIT", "polystrata")     # the systemd user service models run as
 SYSTEMD = bool(shutil.which("systemd-run"))         # else (Windows, Mac) the server is a background process
 ALL = {s.key: s for _, ss in SECTIONS for s in ss}
+LLAMA_ALL = {s.key: s for _, ss in LLAMA_SECTIONS for s in ss}
+EVERY = {**ALL, **LLAMA_ALL}
 PRESET_SKIP = {"cfg:aliases", "cfg:api_key"}      # one model's names, and a secret: never in a preset, kept on load
 CONTROL_W = 196        # width of every setting's control, so they line up in one column
 PRESETS = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericConfigLocation)) / "polystrata" / "presets"
@@ -105,7 +106,7 @@ def model_sub(c, label):
     q = QUANT_IN_NAME.search(Path(m).name)
     parts = [q[1] if q and q[1].lower() not in label.lower() else "",
              f"{sum(f.stat().st_size for f in files) / 1e9:.1f} GB" if files else "",
-             "" if poly(c) else Path(str(c.get("exe"))).name + " engine"]
+             "" if poly(c) or c.get("runtime") else Path(str(c.get("exe"))).name + " engine"]
     return " · ".join(x for x in parts if x)
 
 
@@ -140,15 +141,13 @@ def effective_args(c):
     return [t for g in groups(c["args"]) if g[0] not in user for t in g] + [t for g in user.values() for t in g]
 
 
-def model_path(c):
-    a = [str(x) for x in c["args"]]
-    flag = next((f for f in ("--model", "--native") if f in a[:-1]), None)     # strata-poly / the Strata engine
-    return a[a.index(flag) + 1] if flag else None
+def is_llama(c):
+    return (c or {}).get("runtime") == "llama.cpp"
 
 
 def poly(c):
     """Whether the model runs on strata-poly, the engine the settings list describes; other engines' flags are text."""
-    return Path(str((c or {}).get("exe") or "strata-poly")).name.startswith("strata-poly")
+    return not is_llama(c) and Path(str((c or {}).get("exe") or "strata-poly")).name.startswith("strata-poly")
 
 
 def flag_lines(tokens):
@@ -160,35 +159,6 @@ def flag_lines(tokens):
         else:
             lines[-1].append(t)
     return "\n".join(shlex.join(l) for l in lines)
-
-
-SHARD = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
-
-
-def shards(model):
-    """Every file of a model, from its first file (…-00001-of-00003.gguf) or a single .gguf."""
-    p = Path(model)
-    m = SHARD.search(p.name)
-    if not m:
-        return [p]
-    n = int(m.group(2))
-    return [p.with_name(SHARD.sub(f"-{i:05d}-of-{n:05d}.gguf", p.name)) for i in range(1, n + 1)]
-
-
-def model_key(p, c):
-    """Match the whole set of files, even through links. Unrecognised launch commands stay separate."""
-    m = model_path(c)
-    if not m:
-        return p
-    paths = shards(p.parent / (c.get("cwd") or "") / m)
-    key = []
-    for path in paths:
-        try:
-            st = path.stat()
-            key.append((st.st_dev, st.st_ino) if st.st_ino else path.resolve())
-        except OSError:
-            key.append(path.absolute())
-    return tuple(key)
 
 
 def model_family(c):
@@ -213,7 +183,8 @@ def problems(c):
     """What stops this model from starting, in words."""
     out = [f"Model file not found: {f}" for f in model_missing(c)]
     if not Path(c.get("exe", "")).is_file():
-        out.append(f"Engine not found: {c.get('exe')}. Update PolyStrata to rebuild it.")
+        out.append("Choose llama-server in Runtimes." if c.get("runtime") == "llama.cpp" else
+                   f"Engine not found: {c.get('exe')}. Update PolyStrata to rebuild it.")
     if c.get("tokenizer") and not Path(c["tokenizer"]).exists():
         out.append(f"Tokenizer not found: {c['tokenizer']}. Run Update PolyStrata to prepare it again.")
     return out
@@ -308,7 +279,6 @@ FILE_TYPES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9:
               19: "IQ2_XXS", 20: "IQ2_XS", 21: "Q2_K_S", 22: "IQ3_XS", 23: "IQ3_XXS", 24: "IQ1_S", 25: "IQ4_NL",
               26: "IQ3_S", 27: "IQ3_M", 28: "IQ2_S", 29: "IQ2_M", 30: "IQ4_XS", 31: "IQ1_M", 32: "BF16",
               36: "TQ1_0", 37: "TQ2_0"}
-QUANT_IN_NAME = re.compile(r"[-_.]((?:UD-)?(?:I?Q\d\w*?|BF16|F16|F32|MXFP4\w*?))(?:-\d{5}-of-\d{5})?\.gguf$", re.I)
 
 
 def model_info(model):
@@ -381,7 +351,7 @@ def run_engine_help(c):
         env[var] = os.pathsep.join([*map(str, c["lib_dirs"]), env.get(var, "")])
     try:
         r = subprocess.run([str(c["exe"]), "--help"], capture_output=True, text=True, timeout=20, env=env, **NO_WINDOW,
-                           cwd=c.get("cwd") or str(TERM))
+                           cwd=c.get("cwd") or str(STUDIO if is_llama(c) else TERM))
         return r.stdout + r.stderr
     except (OSError, KeyError, subprocess.TimeoutExpired) as e:
         return f"Couldn't run the engine: {e}"
@@ -423,6 +393,8 @@ def nvidia_sm(index):
 
 def context(c):
     """What the settings' defaults depend on: this machine, and the selected model (c may be None)."""
+    if is_llama(c):
+        return {"arch": gguf_value(model_path(c), "general.architecture")}
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
     ctx = {"cpus": cpus, "p_threads": cpu_count("core"), "e_threads": cpu_count("atom"),
            "draft_vocab": str(TERM / "data" / "draft_vocab.bin"), "sm": nvidia_sm(int((c or {}).get("gpu") or 0))}
@@ -604,6 +576,20 @@ def parse_args(args, known=True):
         else:
             other += chunk
     return setup, vals, other
+
+
+def parse_llama_args(args):
+    vals, other = {}, []
+    for chunk in groups(args):
+        key = chunk[0]
+        if key == "--model":
+            continue
+        if key in LLAMA_ALL and len(chunk) > 1:
+            vals[key] = chunk[1]
+            other.extend(chunk[2:])
+        else:
+            other.extend(chunk)
+    return vals, other
 
 
 def stored_value(cfg, key, vals):
@@ -793,7 +779,12 @@ def service():
                         "-p", "StateChangeTimestamp", "-p", "MainPID"], capture_output=True, text=True)
     props = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
     desc = props.get("Description", "")
-    return (props.get("ActiveState", "inactive"), desc.removeprefix("PolyStrata ") if desc.startswith("PolyStrata ") else None,
+    name = None
+    for prefix in ("PolyStrata ", "PolyStudio llama.cpp "):
+        if desc.startswith(prefix):
+            name = desc[len(prefix):]
+            break
+    return (props.get("ActiveState", "inactive"), name,
             props.get("StateChangeTimestamp", "").split(" ")[2:3], int(props.get("MainPID") or 0) or None)
 
 
@@ -830,11 +821,6 @@ def get_json(port, path, key=None, *, post=False):
 
 def ready(port):
     return get_json(port, "/health") is not None
-
-
-def repos():
-    """The clones the update button updates: PolyStrata, and this app when it is a git clone."""
-    return [ROOT, *([STUDIO] if (STUDIO / ".git").exists() else [])]
 
 
 def count_updates(d):
@@ -931,6 +917,8 @@ class Row(QFrame):
                 v = QDoubleValidator()
                 v.setNotation(QDoubleValidator.Notation.StandardNotation)
                 self.w.setValidator(v)
+            elif s.key == "--gpu-layers":
+                self.w.setValidator(QRegularExpressionValidator(QRegularExpression(r"auto|[0-9]{0,6}")))
             self.w.textChanged.connect(self.changed)
         if s.kind not in ("flag", "noflag"):
             self.w.setMinimumWidth(128)
@@ -1030,6 +1018,8 @@ class Row(QFrame):
         elif s.kind not in ("flag", "noflag"):
             self.w.setPlaceholderText(str(d))
         default = "Engine default" if s.key.startswith(("--", "env:")) else "Server default"
+        if LLAMA_ALL.get(s.key) is s:
+            default = "Default"
         notes = [self.t["help"], f"<b>{default}</b> · {d}"]
         self.reference = ""
         if ctx.get("arch") in QWEN4 and s.key in QWEN4_SAMPLING:
@@ -1204,7 +1194,7 @@ def pane(name, *layouts_or_widgets):
 class Manager(QWidget):
     def __init__(self, benchmarks=None):
         super().__init__(objectName="root")
-        self.setWindowTitle("PolyStrata Studio")
+        self.setWindowTitle("PolyStudio")
         self.resize(self.screen().availableGeometry().size().boundedTo(QSize(1440, 900)))
         self.cfgs, self.proc, self.loaded, self.loading, self.cur = [], None, None, False, None
         self.srv, self.started_at = {}, None
@@ -1220,7 +1210,8 @@ class Manager(QWidget):
         self.models.currentRowChanged.connect(self.select_model)
         self.profile = QComboBox(objectName="profile", toolTip="Choose the settings to edit and start for this model")
         self.profile.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.profile.activated.connect(lambda _: self.choose_config(self.profile.currentData()))
+        self.profile.setAccessibleName("Runtime and configuration")
+        self.profile.activated.connect(self.select_profile)
         self.start_btn = QPushButton("Start", objectName="primary")
         self.stop_btn, self.chat_btn = QPushButton("Stop"), QPushButton("Open chat")
         self.start_btn.setIcon(icon("start", "#17191a"))
@@ -1238,13 +1229,14 @@ class Manager(QWidget):
         run.addWidget(self.start_btn)
         run.addWidget(self.stop_btn)
         run.addWidget(self.chat_btn)
-        self.update_btn = QPushButton(icon("update"), "  Update PolyStrata", objectName="flat")
-        self.update_btn.clicked.connect(self.update)
-        self.engine_btn = QPushButton("Engine · " + ("Studio-managed" if ROOT == managed_root() else "Existing"))
-        self.engine_info = f"{ROOT}\nShared model folder · {data_dir(ROOT)}"
+        self.update_label = "  Update PolyStudio"
+        self.update_btn = QPushButton(icon("update"), self.update_label, objectName="flat")
+        self.update_btn.clicked.connect(self.update_studio)
+        self.engine_btn = QPushButton("Runtimes")
+        self.engine_info = f"Configure or update a runtime\nModel folder · {data_dir(ROOT)}"
         self.engine_btn.setMenu(QMenu(self.engine_btn))
         self.engine_btn.menu().aboutToShow.connect(self.engine_menu)
-        self.check_btn = QToolButton(icon=icon("refresh"), toolTip="Check for updates", objectName="info")
+        self.check_btn = QToolButton(icon=icon("refresh"), toolTip="Check for PolyStudio updates", objectName="info")
         self.check_btn.clicked.connect(self.check_updates)
         self.remove_btn = QToolButton(icon=icon("remove"), toolTip="Remove selected model from list", objectName="info")
         self.remove_btn.clicked.connect(self.remove_model)
@@ -1257,7 +1249,7 @@ class Manager(QWidget):
         brand.setContentsMargins(0, 0, 0, 0)
         brand.setSpacing(11)
         brand.addWidget(logo)
-        brand.addWidget(QLabel('PolyStrata <span style="font-weight:400">Studio</span>', objectName="brand"), 1)
+        brand.addWidget(QLabel('Poly<span style="font-weight:400">Studio</span>', objectName="brand"), 1)
         self.update_note = QLabel(objectName="updateNote", wordWrap=True)
         self.update_note.setContentsMargins(10, 0, 0, 5)
         self.update_state = None                            # (changes waiting or None, when checked)
@@ -1278,6 +1270,8 @@ class Manager(QWidget):
         updates.setContentsMargins(0, 0, 6, 0)
         updates.addWidget(self.update_btn, 1)
         updates.addWidget(self.check_btn)
+        for button in (self.update_btn, self.check_btn):
+            button.setVisible((STUDIO / ".git").exists())
         ram_lay, self.ram_bar, self.ram_val = bar_row("RAM")
         vram_lay, self.vram_bar, self.vram_val = bar_row("VRAM")
         side, side_lay = pane("sidebar", *self.nav, library, self.models, self.profile, self.flush_btn, rule(),
@@ -1322,9 +1316,9 @@ class Manager(QWidget):
         self.tabs = QTabWidget(documentMode=True)
         self.tabs.tabBar().setDrawBase(False)
         self.tabs.addTab(self.server_log, "Server log")
-        self.tabs.addTab(self.setup_log, "Setup && updates")
+        self.tabs.addTab(self.setup_log, "Activity")
         self.server_log.setPlaceholderText("Server output will appear here.")
-        self.setup_log.setPlaceholderText("Setup and update output will appear here.")
+        self.setup_log.setPlaceholderText("Downloads, runtime setup and updates will appear here.")
         self.meta_grid = QGridLayout()
         self.meta_grid.setHorizontalSpacing(16)
         self.meta_grid.setVerticalSpacing(9)
@@ -1393,18 +1387,18 @@ class Manager(QWidget):
         self.search = QLineEdit(placeholderText="Search settings    Ctrl+F", clearButtonEnabled=True)
         self.search.addAction(icon("search", GREY), QLineEdit.ActionPosition.LeadingPosition)
         settings_head = QHBoxLayout()
-        settings_head.addWidget(QLabel("Settings", objectName="title"), 1)
+        self.settings_title = QLabel(objectName="title")
+        settings_head.addWidget(self.settings_title, 1)
         settings_head.addWidget(self.search, 1)
         self.advanced = QCheckBox("Advanced")
         self.only_changed = QCheckBox("Changed")
         self.only_changed.setToolTip("Show settings that differ from their defaults, including saved values.")
         self.off_count = 0
         self.only_off_rec = QCheckBox("Not recommended")
-        self.only_off_rec.setToolTip("Show differences from Studio or PolyStrata recommendations. Setup values are shown for reference.")
+        self.only_off_rec.setToolTip("Compare this configuration with the suggested settings for this model.")
         self.describe = QCheckBox("Descriptions")
         for w in (self.search, self.advanced, self.only_changed, self.only_off_rec):
             (w.textChanged if w is self.search else w.toggled).connect(self.refilter)
-        self.describe.toggled.connect(lambda on: [r.info.setChecked(on) for r in self.rows.values()])
         toggles = QHBoxLayout()
         toggles.setSpacing(12)
         for w in (self.advanced, self.only_changed, self.only_off_rec, self.describe):
@@ -1413,22 +1407,27 @@ class Manager(QWidget):
         toggles.addStretch()
         self.summary = QLabel(objectName="muted", wordWrap=True)
         initial = context(None)
-        self.sections = [Section(t, ss, self.on_change, initial) for t, ss in SECTIONS]
-        self.rows = {r.s.key: r for sec in self.sections for r in sec.rows}
+        self.poly_sections = [Section(t, ss, self.on_change, initial) for t, ss in SECTIONS]
+        self.llama_sections = [Section(t, ss, self.on_change, initial) for t, ss in LLAMA_SECTIONS]
+        self.poly_rows = {r.s.key: r for sec in self.poly_sections for r in sec.rows}
+        self.llama_rows = {r.s.key: r for sec in self.llama_sections for r in sec.rows}
+        self.sections, self.rows = self.poly_sections, self.poly_rows
         body = QVBoxLayout()
         body.setContentsMargins(0, 0, 6, 0)
         body.setSpacing(6)
         self.no_match = QLabel(wordWrap=True, objectName="muted")
         self.no_match.hide()
         body.addWidget(self.no_match)
-        for sec in self.sections:
+        for sec in self.poly_sections + self.llama_sections:
             body.addWidget(sec)
+        for sec in self.llama_sections:
+            sec.hide()
         self.extra_flags = QWidget()
         extra = QVBoxLayout(self.extra_flags)
         extra.setContentsMargins(0, 8, 0, 0)
         body.addWidget(self.extra_flags)
         self.other_caption = QLabel("OTHER ENGINE FLAGS", objectName="caption")
-        engine_help = QPushButton("The engine's own list of flags", objectName="small")
+        engine_help = QPushButton("Show runtime flags", objectName="small")
         engine_help.clicked.connect(self.engine_help)
         cap = QHBoxLayout()
         cap.addWidget(self.other_caption, 1)
@@ -1450,8 +1449,15 @@ class Manager(QWidget):
         self.scroll.setWidget(self.settings_w)
         for signal in (self.search.textChanged, self.only_changed.toggled, self.only_off_rec.toggled):
             signal.connect(lambda: self.scroll.verticalScrollBar().setValue(0))
-        self.empty = QLabel("No models installed yet. <b>Download models…</b> on the left picks one for this machine.",
-                            wordWrap=True)
+        self.empty = QWidget()
+        empty = QVBoxLayout(self.empty)
+        empty.setContentsMargins(0, 0, 0, 0)
+        empty.addWidget(QLabel("Find a model on Hugging Face or use a GGUF file on this computer.", wordWrap=True))
+        for title, slot in (("Download models", self.show_discover), ("Import GGUF…", self.add_model)):
+            button = QPushButton(title)
+            button.clicked.connect(slot)
+            empty.addWidget(button)
+        empty.addStretch()
         self.save_btn, self.revert_btn = QPushButton("Save", objectName="primary"), QPushButton("Revert")
         self.save_btn.clicked.connect(self.save)
         self.revert_btn.clicked.connect(lambda: self.select_model(self.models.currentRow(), force=True))
@@ -1497,7 +1503,8 @@ class Manager(QWidget):
         for control in self.findChildren((QComboBox, QSpinBox, QSlider)):
             control.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             control.installEventFilter(self)
-        for row in self.rows.values():
+        for row in (*self.poly_rows.values(), *self.llama_rows.values()):
+            self.describe.toggled.connect(row.info.setChecked)
             if isinstance(row.w, QLineEdit):
                 row.w.installEventFilter(self)
         self.other.installEventFilter(self)
@@ -1577,13 +1584,13 @@ class Manager(QWidget):
     def refresh_models(self):
         """Reloads every config from disk; unsaved edits of the selected model stay on screen, on top of what's there now."""
         keep, edits = self.selected()[0], self.edits()
-        self.cfgs = configs()
+        self.cfgs = configs() + llamacpp.configs()
         if self.discover.cat is not None:
             self.discover.load(refresh=True)
         self.notice.hide()
         order = QSettings("polystrata", "manager").value("modelOrder", [], type=list)
         rank = {name: i for i, name in enumerate(order)}
-        self.cfgs.sort(key=lambda pc: rank.get(pc[0].name, len(rank)))
+        self.cfgs.sort(key=lambda pc: (rank.get(pc[0].name, len(rank)), label_of(*pc).casefold()))
         files = {}
         for p, c in self.cfgs:
             files.setdefault(model_key(p, c), []).append(p)
@@ -1601,8 +1608,10 @@ class Manager(QWidget):
             item = QListWidgetItem(label)
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
             item.paths, item.family, item.active = paths, family, p
-            sub = model_sub(c, label)
-            item.setData(ModelList.SUB, " · ".join(filter(None, (sub, f"{len(paths)} configs" if len(paths) > 1 else ""))))
+            runtimes = {self.by_name(q.name)[1].get("runtime", "PolyStrata") for q in paths}
+            runtime = next(iter(runtimes)) if len(runtimes) == 1 else f"{len(runtimes)} runtimes"
+            count = f"{len(paths)} configs" if len(paths) > len(runtimes) else ""
+            item.setData(ModelList.SUB, " · ".join(filter(None, (runtime, model_sub(c, label), count))))
             families.setdefault(family, []).append(item)
             self.cards.update(dict.fromkeys(paths, item))
         self.models.grouped = len(files) > len(families)
@@ -1614,7 +1623,7 @@ class Manager(QWidget):
             self.models.add_family(family, items)
         self.models.blockSignals(False)
         self.cur = self.loaded = None
-        self.installed.setText("INSTALLED")
+        self.installed.setText("LOCAL MODELS")
         self.profile.hide()
         self.model_info.setVisible(bool(self.cfgs))
         if not self.cfgs:
@@ -1628,7 +1637,13 @@ class Manager(QWidget):
                 self.rows[k].set(v)
             if other is not None:
                 self.other.setPlainText(other)
-        self.benchmarks.set_models([(p, label_of(p, c)) for p, c in self.cfgs])
+        self.benchmarks.set_models([(p, f"{label_of(p, c)}  ·  {c.get('runtime', 'PolyStrata')}") for p, c in self.cfgs])
+        for w in (self.search, self.describe, self.only_changed, self.presets_btn, self.revert_btn, self.save_btn):
+            w.setVisible(bool(self.cfgs))
+        if not self.cfgs:
+            self.settings_title.setText("Add a model")
+            self.only_off_rec.hide()
+            self.advanced.hide()
         self.empty.setVisible(not self.cfgs)
         self.scroll.setVisible(bool(self.cfgs))
         self.decorate()
@@ -1674,9 +1689,18 @@ class Manager(QWidget):
         if item and item.paths:
             self.choose_config(item.active, force)
 
+    def use_runtime(self, llama):
+        self.only_off_rec.setVisible(not llama)
+        self.advanced.setVisible(not llama)
+        chosen = self.llama_sections if llama else self.poly_sections
+        for sec in self.poly_sections + self.llama_sections:
+            sec.setVisible(sec in chosen)
+        self.sections = chosen
+        self.rows = self.llama_rows if llama else self.poly_rows
+
     def choose_config(self, p, force=False):
         if not force and p != self.cur and self.dirty() and QMessageBox.question(
-                self, "PolyStrata", "You have unsaved changes. Discard them?") != QMessageBox.StandardButton.Yes:
+                self, "PolyStudio", "You have unsaved changes. Discard them?") != QMessageBox.StandardButton.Yes:
             p = self.cur
         item = self.cards[p]
         self.models.blockSignals(True)
@@ -1691,21 +1715,37 @@ class Manager(QWidget):
             return
         self.cur = p
         p, c = self.selected()
-        self.show_profiles()
         self.loading = True
+        llama = is_llama(c)
+        self.settings_title.setText(f"{c.get('runtime', 'PolyStrata')} settings")
+        self.use_runtime(llama)
         ctx = context(c)
         self.arch = ctx.get("arch")
+        self.show_profiles()
         for r in self.rows.values():
             r.apply(ctx)
-        setup, vals, other = parse_args(effective_args(c), poly(c))
-        for key, r in self.rows.items():
-            r.set(stored_value(c, key, vals))
+        if llama:
+            vals, other = parse_llama_args(c["args"])
+            vals["cfg:port"] = str(c["port"])
+            for key, r in self.rows.items():
+                value = vals.get(key)
+                r.set(None if value == r.s.default.removesuffix(" tokens") else value)
+        else:
+            _, vals, other = parse_args(effective_args(c), poly(c))
+            for key, r in self.rows.items():
+                r.set(stored_value(c, key, vals))
         self.other.setPlainText(flag_lines(other))
         self.other.setFixedHeight(min(320, 24 + 17 * max(2, len(flag_lines(other).splitlines()))))
-        self.other_caption.setText("OTHER ENGINE FLAGS" if poly(c) else "ENGINE FLAGS")
-        self.other_note.setText("" if poly(c) else
-                                f"This model runs on {Path(str(c.get('exe'))).name}, not strata-poly, so its engine "
-                                "flags are edited here as text. The settings above are the server's and apply to it.")
+        if llama:
+            self.other_caption.setText("OTHER ENGINE FLAGS")
+            self.other_note.setText("Flags not covered above are kept as written.")
+        elif poly(c):
+            self.other_caption.setText("OTHER ENGINE FLAGS")
+            self.other_note.setText("")
+        else:
+            self.other_caption.setText("ENGINE FLAGS")
+            self.other_note.setText(f"This model runs on {Path(str(c.get('exe'))).name}, not strata-poly, so its engine "
+                                    "flags are edited here as text. The settings above are the server's and apply to it.")
         self.other_note.setVisible(not poly(c))
         self.not_shown.setVisible(poly(c))
         self.show_files(p, c)
@@ -1717,21 +1757,38 @@ class Manager(QWidget):
         self.on_change()
 
     def profile_entries(self, paths):
-        lengths = [profile_context(self.by_name(p.name)[1]) for p in paths]
-        return [(p, length if lengths.count(length) == 1 else f"{length} · {p.stem.removeprefix('strata-')}")
-                for p, length in zip(paths, lengths)]
+        configs = [self.by_name(p.name)[1] for p in paths]
+        labels = [f"{c.get('runtime', 'PolyStrata')} · {profile_context(c)}" for c in configs]
+        return [(p, label if labels.count(label) == 1 else f"{label} · {p.stem.removeprefix('strata-')}")
+                for p, label in zip(paths, labels)]
 
     def show_profiles(self):
         paths = self.cards[self.cur].paths
         self.profile.clear()
-        self.profile.setVisible(len(paths) > 1)
+        self.profile.show()
         self.remove_btn.setToolTip("Remove selected configuration" if len(paths) > 1 else "Remove model from list")
         self.remove_btn.setAccessibleName(self.remove_btn.toolTip())
-        if len(paths) > 1:
-            for i, (p, label) in enumerate(self.profile_entries(paths)):
-                self.profile.addItem(label, p)
-                self.profile.setItemData(i, str(p), Qt.ItemDataRole.ToolTipRole)
-            self.profile.setCurrentIndex(paths.index(self.cur))
+        runtimes = {self.by_name(p.name)[1].get("runtime", "PolyStrata") for p in paths}
+        for i, (p, label) in enumerate(self.profile_entries(paths)):
+            self.profile.addItem(label, p)
+            self.profile.setItemData(i, str(p), Qt.ItemDataRole.ToolTipRole)
+        self.profile.setCurrentIndex(paths.index(self.cur))
+        _, c = self.selected()
+        if (model_path(c) or "").lower().endswith(".gguf") and not model_missing(c):
+            if "llama.cpp" not in runtimes:
+                self.profile.addItem("Add llama.cpp configuration…", "llama.cpp")
+            elif "PolyStrata" not in runtimes and is_install(ROOT):
+                known = (self.discover.cat or {}).get("architectures")
+                if not known or not self.arch or self.arch in known:
+                    self.profile.addItem("Add PolyStrata configuration…", "PolyStrata")
+
+    def select_profile(self, index):
+        target = self.profile.itemData(index)
+        if isinstance(target, Path):
+            return self.choose_config(target)
+        self.profile.setCurrentIndex(self.cards[self.cur].paths.index(self.cur))
+        if not self.busy() and self.confirm_edits():
+            self.import_gguf(model_path(self.selected()[1]), target)
 
     def show_problems(self):
         p, c = self.selected()
@@ -1739,7 +1796,7 @@ class Manager(QWidget):
         self.problem.setVisible(bool(probs))
         if not probs:
             return
-        text = "<b>This model can't start: files are missing.</b><br>" + "<br>".join(probs)
+        text = f"<b>Can’t start with {c.get('runtime', 'PolyStrata')}.</b><br>" + "<br>".join(probs)
         lost = bool(model_missing(c))
         if lost:
             text += ("<br><br>Searching this machine for the model files…" if self.scanning else
@@ -1818,10 +1875,10 @@ class Manager(QWidget):
             return
         absent = [f.name for f in shards(path) if not f.is_file()]
         if absent:
-            QMessageBox.warning(self, "PolyStrata", "That folder doesn't have every file of the model:\n" + "\n".join(absent))
+            QMessageBox.warning(self, "PolyStudio", "That folder doesn't have every file of the model:\n" + "\n".join(absent))
             return
         if Path(path).name != name and QMessageBox.question(
-                self, "PolyStrata", f"The file is named differently:\n{Path(path).name}\ninstead of\n{name}\n\nUse it anyway?") \
+                self, "PolyStudio", f"The file is named differently:\n{Path(path).name}\ninstead of\n{name}\n\nUse it anyway?") \
                 != QMessageBox.StandardButton.Yes:
             return
         repoint(p, c, Path(path))
@@ -1870,9 +1927,11 @@ class Manager(QWidget):
 
     def refilter(self):
         text = self.search.text().strip().lower()
-        changed, off = self.only_changed.isChecked(), self.only_off_rec.isChecked()
+        c = self.selected()[1]
+        changed = self.only_changed.isChecked()
+        off = self.only_off_rec.isChecked() and not is_llama(c)
         for sec in self.sections:
-            sec.filter(text, self.advanced.isChecked(), changed, off, poly(self.selected()[1]))
+            sec.filter(text, self.advanced.isChecked(), changed, off, poly(c) or is_llama(c))
         flags = self.other.toPlainText().strip().lower()
         extra = not off and (not changed or bool(flags)) and (text in self.other_caption.text().lower() or text in flags)
         extra = extra or self.other.hasFocus()
@@ -1880,13 +1939,15 @@ class Manager(QWidget):
         empty = bool(self.cfgs) and not extra and not any(sec.isVisibleTo(self.settings_w) for sec in self.sections)
         if empty:
             message = "No setting matches these filters."
-            if self.only_off_rec.isChecked():
+            if off:
                 message = ("Other filters hide the differences. Clear the search or untick Changed."
                            if self.off_count else "Your settings match all recommended values for this model.")
             self.no_match.setText(message)
         self.no_match.setVisible(empty)
 
     def update_recommendations(self):
+        if is_llama(self.selected()[1]):
+            return
         rows = self.rows
 
         def suggest(key, override=None, source="Studio"):
@@ -1963,11 +2024,11 @@ class Manager(QWidget):
         self.presets_btn.setEnabled(True)
         self.update_recommendations()
         n = sum(r.is_changed() for r in self.rows.values())
-        engine = poly(self.selected()[1])
+        engine = poly(self.selected()[1]) or is_llama(self.selected()[1])
         m = sum(r.off_rec() and (engine or not k.startswith(("--", "env:"))) for k, r in self.rows.items())
         self.off_count = m
         self.only_off_rec.setText(f"Not recommended ({m})")
-        summary = "1 setting differs from default" if n == 1 else f"{n} settings differ from defaults"
+        summary = "Using defaults" if not n else "1 setting differs from default" if n == 1 else f"{n} settings differ from defaults"
         self.summary.setText("<b>Unsaved changes</b>" if dirty else summary)
         self.save_btn.setEnabled(dirty and not self.busy())
         self.revert_btn.setEnabled(dirty)
@@ -1979,8 +2040,10 @@ class Manager(QWidget):
         p, c = self.selected()
         if not c:
             return False
+        if is_llama(c):
+            return self.save_llama(p, c)
         if self.rows["cfg:host"].get() in ("0.0.0.0", "::") and not self.rows["cfg:api_key"].get() and QMessageBox.question(
-                self, "PolyStrata", f"Listen on {self.rows['cfg:host'].get()} without an API key: anyone on your network can "
+                self, "PolyStudio", f"Listen on {self.rows['cfg:host'].get()} without an API key: anyone on your network can "
                 "use the model. Save anyway?") != QMessageBox.StandardButton.Yes:
             return False
         c = json.loads(json.dumps(c))                 # edit a copy: a refused save leaves the loaded config as it was
@@ -2059,7 +2122,7 @@ class Manager(QWidget):
                 else:
                     target[name] = typed(r.s, v)
         except ValueError as e:
-            QMessageBox.warning(self, "PolyStrata", f"Not saved: {e}")
+            QMessageBox.warning(self, "PolyStudio", f"Not saved: {e}")
             return False
         c["args"] = args + other
         # PolyStrata applies "user_args" over "args" at every start, and setup moves hand edits there: keep it equal to
@@ -2078,48 +2141,82 @@ class Manager(QWidget):
             c["sampling"] = sampling
         else:
             c.pop("sampling", None)
-        write_config(p, c)
+        return self.save_config(p, c)
+
+    def save_llama(self, p, c):
+        vals = {k: v for k, r in self.rows.items() if (v := r.get()) is not None}
+        try:
+            config = llamacpp.updated(c, vals, shlex.split(self.other.toPlainText()))
+        except ValueError as e:
+            QMessageBox.warning(self, "PolyStudio", f"Not saved: {e}")
+            return False
+        return self.save_config(p, config)
+
+    def save_config(self, p, c):
+        try:
+            write_config(p, c)
+        except OSError as e:
+            QMessageBox.warning(self, "PolyStudio", f"Not saved: {e}")
+            return False
         self.cfgs[self.cfgs.index(self.selected())] = (p, c)
         self.show_profiles()
         self.loaded = self.current_state()
         self.on_change()
         return True
 
+    def preset_folder(self):
+        # Keep existing PolyStrata presets discoverable.
+        return llamacpp.profiles_dir() / "presets" if is_llama(self.selected()[1]) else PRESETS
+
     def save_preset(self):
-        """Writes the settings on screen that differ from the defaults to a JSON file, to load into any model."""
-        PRESETS.mkdir(parents=True, exist_ok=True)
-        path, _ = QFileDialog.getSaveFileName(self, "Save settings as preset", str(PRESETS / "my-settings.json"), "Preset (*.json)")
+        """Save settings for other models using the same runtime."""
+        folder = self.preset_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        path, _ = QFileDialog.getSaveFileName(self, "Save settings as preset", str(folder / "my-settings.json"), "Preset (*.json)")
         if not path:
             return
         path = Path(path).with_suffix(".json")
-        preset = {"settings": {k: v for k, r in self.rows.items() if k not in PRESET_SKIP and (v := r.get()) is not None}}
-        if poly(self.selected()[1]) and self.other.toPlainText().strip():
+        c = self.selected()[1]
+        llama = is_llama(c)
+        preset = {"runtime": "llama.cpp" if llama else "polystrata",
+                  "settings": {k: v for k, r in self.rows.items() if k not in PRESET_SKIP and (v := r.get()) is not None}}
+        if poly(c) and self.other.toPlainText().strip():
             preset["other_flags"] = self.other.toPlainText().strip()
         try:
             path.write_text(json.dumps(preset, indent=1) + "\n")
         except OSError as e:
-            QMessageBox.warning(self, "PolyStrata", f"Preset not saved: {e.strerror or e}")
+            QMessageBox.warning(self, "PolyStudio", f"Preset not saved: {e.strerror or e}")
             return
         self.on_change()
         self.summary.setText(self.summary.text() + f"  Saved preset {path}.")
 
     def load_preset(self):
         """Puts a preset's settings on screen, every other setting back to its default; Save writes them to the model."""
-        PRESETS.mkdir(parents=True, exist_ok=True)
-        path, _ = QFileDialog.getOpenFileName(self, "Load preset", str(PRESETS), "Preset (*.json)")
+        folder = self.preset_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        path, _ = QFileDialog.getOpenFileName(self, "Load preset", str(folder), "Preset (*.json)")
         if not path:
             return
         try:
             preset = json.loads(Path(path).read_text())
             vals = preset["settings"]
             assert isinstance(vals, dict)
-            # Older presets kept newly supported settings in the free-text box.
-            setup, flags, other = parse_args(shlex.split(str(preset.get("other_flags") or "")))
-            vals = {**flags, **vals}
         except (OSError, ValueError, KeyError, TypeError, AssertionError):
-            QMessageBox.warning(self, "PolyStrata", f"{Path(path).name} isn't a preset: it has no \"settings\" section.")
+            QMessageBox.warning(self, "PolyStudio", f"{Path(path).name} isn't a preset: it has no \"settings\" section.")
             return
-        engine = poly(self.selected()[1])
+        c = self.selected()[1]
+        llama = is_llama(c)
+        if preset.get("runtime", "polystrata") != ("llama.cpp" if llama else "polystrata"):
+            QMessageBox.information(self, "PolyStudio", "This preset is for a different runtime. No settings changed.")
+            return
+        engine = poly(c) or llama
+        if not llama:
+            try:
+                setup, flags, other = parse_args(shlex.split(str(preset.get("other_flags") or "")))
+            except ValueError as e:
+                QMessageBox.warning(self, "PolyStudio", f"Invalid preset flags: {e}")
+                return
+            vals = {**flags, **vals}
         skipped = [k for k in vals if k not in self.rows or k in PRESET_SKIP]
         self.loading = True
         for k, r in self.rows.items():
@@ -2145,15 +2242,15 @@ class Manager(QWidget):
                     r.set(None)
             if v is not None and not ok:
                 skipped.append(k)
-        if engine:
+        if poly(c):
             self.other.setPlainText(flag_lines(setup + other))
         self.loading = False
         self.on_change()
         self.summary.setText(self.summary.text() + f"  Loaded {Path(path).name}.")
         if skipped:
-            QMessageBox.information(self, "PolyStrata", "Loaded. Left at the default, because this model doesn't have "
+            QMessageBox.information(self, "PolyStudio", "Loaded. Left at the default, because this model doesn't have "
                                     "them or the preset's value doesn't fit:\n"
-                                    + "\n".join(ALL[k].label if k in ALL else k for k in skipped))
+                                    + "\n".join(EVERY[k].label if k in EVERY else k for k in skipped))
 
     def needs_restart(self):
         """None, "unsaved" or "saved": edits on screen, or saved since it started, that the running model doesn't use.
@@ -2186,6 +2283,9 @@ class Manager(QWidget):
     # ---- reading pictures
     def show_pictures(self):
         p, c = self.selected()
+        if is_llama(c):
+            self.pictures_box.hide()
+            return
         t = vision_tables(TERM)
         fam = vision_family(c, t) if c else None
         self.pictures_box.setVisible(bool(fam))
@@ -2231,7 +2331,7 @@ class Manager(QWidget):
         question = f"Turn on pictures for {label_of(p, c)}? This {self.pictures_steps(d, c)}."
         # a compile replaces engine files, so it stops the running model; a download alone doesn't need to
         if not (self.before_setup(question, after_download=not encoder) if build else
-                QMessageBox.question(self, "PolyStrata", question) == QMessageBox.StandardButton.Yes):
+                QMessageBox.question(self, "PolyStudio", question) == QMessageBox.StandardButton.Yes):
             self.pictures.setChecked(False)
             return
         encoder = encoder or Path(model_path(c)).with_name(d["mmproj"])
@@ -2243,7 +2343,7 @@ class Manager(QWidget):
         self.pictures_run.fetch(d["repo"], [] if encoder.is_file() else [(d["mmproj"], d["size"], d["sha"])],
                                 encoder.parent, ROOT, ["--update"] if build else None, rev=d["rev"],
                                 # setup's update without its git pull: it compiles the reader a "vision" entry asks for
-                                env={"STRATA_UPDATE_PULLED": "1"}, before=self.stop_server if build else None)
+                                env={"STRATA_UPDATE_PULLED": "1"}, before=self.stop_polystrata if build else None)
         self.update_buttons()
 
     def pictures_written(self, p, c):
@@ -2261,8 +2361,8 @@ class Manager(QWidget):
             k.pop("vision", None)
             write_config(q, k)
         if broken and not code:
-            QMessageBox.warning(self, "PolyStrata", "Setup finished but didn't make the picture reader, so pictures "
-                                "stay off. The setup output tab has the details.")
+            QMessageBox.warning(self, "PolyStudio", "Setup finished but didn't make the picture reader, so pictures "
+                                "stay off. See Activity for details.")
         if not broken:
             self.pictures_run.hide()
         self.refresh_models()
@@ -2282,7 +2382,7 @@ class Manager(QWidget):
         if not c or problems(c):
             return
         if p == self.selected()[0] and self.dirty():
-            b = QMessageBox.question(self, "PolyStrata", "Save your changes before starting?",
+            b = QMessageBox.question(self, "PolyStudio", "Save your changes before starting?",
                                      QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
                                      | QMessageBox.StandardButton.Cancel)
             if b == QMessageBox.StandardButton.Cancel:
@@ -2292,7 +2392,7 @@ class Manager(QWidget):
                     return
                 p, c = self.selected()
         if self.srv.get("source") == "outside":
-            if QMessageBox.question(self, "PolyStrata", f"{self.srv['label']} was started outside this app. "
+            if QMessageBox.question(self, "PolyStudio", f"{self.srv['label']} was started outside this app. "
                                     f"Stop it and start {label_of(p, c)}?") != QMessageBox.StandardButton.Yes:
                 return
             self.stop_pid(self.srv["pid"])
@@ -2300,22 +2400,31 @@ class Manager(QWidget):
             self.stop_service()
         port = c.get("port", 8080)
         if ready(port):
-            QMessageBox.warning(self, "PolyStrata", f"Another program is answering on port {port}. "
+            QMessageBox.warning(self, "PolyStudio", f"Another program is answering on port {port}. "
                                 "Stop it, or change this model's port under Server.")
             return
-        server = [str(venv_python(ROOT)), str(TERM / "serve" / "server.py"),
-                  "--engine", "strata", "--config", str(p), "--port", str(port)]
+        llama = is_llama(c)
+        workdir = p.parent if llama else TERM
+        if llama:
+            server = llamacpp.command(c)
+            if SYSTEMD:
+                server.extend(["--log-file", str(p.with_suffix(".log"))])
+            description = f"PolyStudio llama.cpp {p.name}"
+        else:
+            server = [str(venv_python(ROOT)), str(TERM / "serve" / "server.py"),
+                      "--engine", "strata", "--config", str(p), "--port", str(port)]
+            description = f"PolyStrata {p.name}"
         if SYSTEMD:
             # a user service: outlives this window, and a low-memory kill hits only it. No --collect: a failed start
             # stays visible as "failed" until the next start or stop
-            r = subprocess.run(["systemd-run", "--user", "--unit", UNIT, "--description", f"PolyStrata {p.name}",
-                                "-p", f"WorkingDirectory={TERM}", *server], capture_output=True, text=True)
+            r = subprocess.run(["systemd-run", "--user", "--unit", UNIT, "--description", description,
+                                "-p", f"WorkingDirectory={workdir}", *server], capture_output=True, text=True)
             if r.returncode:
-                QMessageBox.warning(self, "PolyStrata", f"Could not start:\n{r.stderr}")
+                QMessageBox.warning(self, "PolyStudio", f"Could not start:\n{r.stderr}")
                 return
         else:       # Windows: CREATE_NO_WINDOW gives it a hidden console of its own, which Stop sends Ctrl+C to
-            with open(server_out(), "wb") as out:
-                proc = subprocess.Popen(server, cwd=TERM, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+            with open(p.with_suffix(".log") if llama else server_out(), "wb") as out:
+                proc = subprocess.Popen(server, cwd=workdir, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                         **({"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else
                                            {"start_new_session": True}))
             remember({"pid": proc.pid, "created": psutil.Process(proc.pid).create_time(), "config": p.name,
@@ -2329,7 +2438,7 @@ class Manager(QWidget):
 
     def stop(self, *_):
         if self.srv.get("source") == "outside":
-            if QMessageBox.question(self, "PolyStrata", f"{self.srv['label']} was started outside this app. Stop it?") \
+            if QMessageBox.question(self, "PolyStudio", f"{self.srv['label']} was started outside this app. Stop it?") \
                     != QMessageBox.StandardButton.Yes:
                 return
             self.stop_pid(self.srv["pid"])
@@ -2363,7 +2472,12 @@ class Manager(QWidget):
             return
         except (OSError, subprocess.SubprocessError, psutil.Error):
             wait = 0
-        self.wait_for(lambda: not proc.is_running(), wait)
+        def exited():
+            try:
+                return not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE
+            except psutil.NoSuchProcess:
+                return True
+        self.wait_for(exited, wait)
         for q in tree:
             try:
                 q.kill()
@@ -2418,7 +2532,22 @@ class Manager(QWidget):
         started_p, started_c = self.by_name(name)
         port = started_c.get("port", 8080) if started_c else None
         key = started_c.get("api_key") if started_c else None
+        llama = is_llama(started_c)
+        if llama and app_pid:
+            # Port changes take effect after restart, even if Studio was closed after saving.
+            try:
+                cmd = psutil.Process(app_pid).cmdline()
+                port = int(cmd[cmd.index("--port") + 1])
+            except (psutil.Error, ValueError, IndexError):
+                pass
         health = get_json(port, "/health", key) if source and port else None
+        if llama and health:
+            if health.get("status") != "ok":
+                health = None
+            elif started_at and started_at == self.srv.get("since") and self.srv.get("health"):
+                health = self.srv["health"]
+            else:
+                health = llamacpp.health(get_json(port, "/props"), started_c)
         loaded_p, loaded_c = started_p, started_c
         if health and (not started_c or started_c.get("model_name") != health.get("model")):
             loaded_p, loaded_c = next(((q, d) for q, d in self.cfgs if d.get("model_name") == health.get("model")),
@@ -2427,13 +2556,18 @@ class Manager(QWidget):
         # Only /metrics reports engine capabilities. Read it once per model load.
         running = (started_at, port, health.get("model")) if health and health.get("loaded") else None
         can_flush = self.srv.get("can_flush") if running and running == self.srv.get("running") else None
-        if running and can_flush is None:
+        version = self.srv.get("version") if running and running == self.srv.get("running") else None
+        if running and version is None:
+            props = health if llama else get_json(port, "/props", key) or {}
+            version = str(props.get("build_info") or health.get("version") or "").removeprefix("PolyStrata ")
+        if running and not llama and can_flush is None:
             metrics = get_json(port, "/metrics", key)
             if metrics:
                 can_flush = (metrics.get("engine") or {}).get("cache_flush") == 1
         self.srv = {"source": source, "pid": pid, "port": port, "health": health, "loaded": loaded_p if source else None,
                     "key": key, "running": running, "can_flush": can_flush,
-                    "label": label, "state": state, "since": started_at}
+                    "label": label, "state": state, "since": started_at, "version": version,
+                    "runtime": "llama.cpp" if llama else "PolyStrata"}
 
         chip = ("FAILED", "failed") if state == "failed" else ("STOPPED", "") if not source else \
             ("LOADING", "loading") if not health else ("RUNNING", "ready")
@@ -2446,7 +2580,8 @@ class Manager(QWidget):
                                      capture_output=True, text=True).stdout
             else:
                 try:
-                    out = "\n".join(server_out().read_text(errors="replace").splitlines()[-40:])
+                    log = started_p.with_suffix(".log") if llama else server_out()
+                    out = "\n".join(log.read_text(errors="replace").splitlines()[-40:])
                 except OSError:
                     out = ""
             if out != self.server_log.toPlainText():
@@ -2462,7 +2597,16 @@ class Manager(QWidget):
                 secs = f" {time.monotonic() - self.started_at:.0f} s" if self.started_at and source == "app" else ""
                 line = f"<b>Loading:</b> {label}…{secs}"
             elif not health.get("loaded"):
-                line = f"<b>Loaded:</b> {label}<br>The engine is unloaded; it loads again on the next request."
+                line = f"<b>Idle:</b> {label}<br>The model will reload on the next request."
+            elif llama:
+                busy = any(slot.get("is_processing") for slot in get_json(port, "/slots") or [])
+                self.srv["answering"] = busy
+                if busy:
+                    chip = ("ANSWERING", "busy")
+                    doing = "answering"
+                else:
+                    doing = "idle"
+                line = f"<b>Ready:</b> {label}  ·  {doing}"
             else:
                 st = get_json(port, "/status", key) or {}
                 self.srv["answering"] = bool(st.get("busy") or st.get("queued"))
@@ -2475,7 +2619,7 @@ class Manager(QWidget):
                 else:
                     doing = "idle"
                 line = f"<b>Ready:</b> {label}  ·  {doing}"
-            self.status.setText(f"{line}<br>API: http://127.0.0.1:{port}/v1{where}")
+            self.status.setText(f"{line}  ·  {self.srv['runtime']}<br>API: http://127.0.0.1:{port}/v1{where}")
             if health:
                 self.started_at = None
         if self.chip.toolTip() != chip[0]:
@@ -2486,7 +2630,7 @@ class Manager(QWidget):
             self.chip.style().polish(self.chip)
         self.show_update_note()
         if source and loaded_c:
-            self.show_log(loaded_c.get("log"))
+            self.show_log(loaded_p.with_suffix(".log") if llama else loaded_c.get("log"))
         self.show_memory(int((loaded_c or self.selected()[1] or {}).get("gpu") or 0))
         self.check_missing()
         self.decorate()
@@ -2501,7 +2645,7 @@ class Manager(QWidget):
                 h = self.srv.get("health")
                 chips = [("Loaded", GREEN) if h and h.get("loaded") else ("Unloaded", GREY) if h else ("Loading", AMBER)]
             elif problems(c):
-                chips, tip = [("Files missing", RED)], "\n".join(problems(c))
+                chips, tip = [("Files missing" if model_missing(c) else "Setup needed", RED)], "\n".join(problems(c))
             if it.data(ModelList.CHIPS) != chips:
                 it.setData(ModelList.CHIPS, chips)
             if it.toolTip() != tip:
@@ -2516,15 +2660,15 @@ class Manager(QWidget):
         if src and p and p != loaded and loaded in self.cards[p].paths:
             self.start_btn.setText("Switch configuration")
         self.start_btn.setEnabled(bool(c) and not problems(c) and not busy)
-        self.start_btn.setToolTip("Files are missing (see the red box)" if c and problems(c) else "")
+        self.start_btn.setToolTip("\n".join(problems(c)) if c else "")
         self.stop_btn.setEnabled(bool(src) and not busy)
         self.chat_btn.setEnabled(bool(self.srv.get("health")))
         self.flush_btn.setVisible(bool(self.srv.get("can_flush")))
         self.flush_btn.setEnabled(not busy)
         self.flush_btn.setText("Saving chat cache…" if self.flushing else "Save chat cache to disk")
-        self.engine_btn.setEnabled(not installing and not src and not self.waiting)
+        self.engine_btn.setEnabled(not installing and not self.waiting)
         self.engine_btn.setToolTip(self.engine_info +
-                                   ("\nStop the server to switch installations." if src else ""))
+                                   ("\nStop the server to change runtimes." if src else ""))
         self.discover.reuse.setEnabled(not busy and not self.waiting)
         for b in (self.update_btn, self.check_btn):
             b.setEnabled(not installing)
@@ -2578,7 +2722,7 @@ class Manager(QWidget):
         if program == "setup":
             start_setup(self.proc, ROOT, *args)
         else:
-            self.proc.setWorkingDirectory(str(ROOT))
+            self.proc.setWorkingDirectory(str(STUDIO))
             self.proc.start(program, args)
             self.proc.closeWriteChannel()
         self.update_buttons()
@@ -2600,18 +2744,22 @@ class Manager(QWidget):
 
     def before_setup(self, question=None, after_download=False):
         """Asks (always when there's a question) and stops the running model: setup may replace its engine files.
-        after_download: the caller stops it with stop_server once its download is done, so it runs meanwhile."""
+        A running llama.cpp server uses separate files and can stay up."""
         if self.benchmarks.active():
             QMessageBox.information(self, "Benchmarks", "Wait for the benchmark to finish or cancel it first.")
             return False
         warn = [f"This stops {self.srv['label']} {'when the download is done' if after_download else 'first'}."] \
-            if self.srv.get("source") else []
-        if (question or warn) and QMessageBox.question(self, "PolyStrata", " ".join([question or "Continue?", *warn])) \
+            if self.srv.get("source") and self.srv.get("runtime") != "llama.cpp" else []
+        if (question or warn) and QMessageBox.question(self, "PolyStudio", " ".join([question or "Continue?", *warn])) \
                 != QMessageBox.StandardButton.Yes:
             return False
         if not after_download:
-            self.stop_server()
+            self.stop_polystrata()
         return True
+
+    def stop_polystrata(self):
+        if self.srv.get("runtime") != "llama.cpp":
+            self.stop_server()
 
     def stop_server(self):
         if self.srv.get("source") == "outside":
@@ -2639,6 +2787,12 @@ class Manager(QWidget):
     def engine_menu(self):
         menu = self.engine_btn.menu()
         menu.clear()
+        menu.addSection("llama.cpp")
+        menu.addAction(llamacpp.executable() or "llama-server not found").setEnabled(False)
+        menu.addAction("Choose llama-server…", self.choose_llama).setEnabled(not self.srv.get("source"))
+        menu.addAction("Get or update llama.cpp ↗", lambda: QDesktopServices.openUrl(
+            QUrl("https://github.com/ggml-org/llama.cpp/releases")))
+        menu.addSection("PolyStrata")
         managed = managed_root()
         for root in installations():
             name = "Studio-managed" if root == managed else "Existing"
@@ -2646,10 +2800,26 @@ class Manager(QWidget):
                                     lambda checked=False, d=root: self.switch_installation(d))
             action.setCheckable(True)
             action.setChecked(root == ROOT)
+            action.setEnabled(not self.srv.get("source"))
         menu.addSeparator()
-        menu.addAction("Choose existing installation…", lambda: self.switch_installation(Welcome.existing(self)))
+        if is_install(ROOT):
+            menu.addAction("Update PolyStrata", self.update_polystrata)
+        menu.addAction("Choose PolyStrata folder…", lambda: self.switch_installation(Welcome.existing(self))).setEnabled(
+            not self.srv.get("source"))
         if not managed or not is_install(managed):
-            menu.addAction("Install Studio-managed copy…", self.install_managed)
+            menu.addAction("Install PolyStrata…", self.install_managed).setEnabled(not self.srv.get("source"))
+
+    def choose_llama(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose llama-server", llamacpp.executable() or str(Path.home()),
+                                              "llama-server (llama-server llama-server.exe)")
+        if not path:
+            return False
+        if not os.access(path, os.X_OK) or not Path(path).is_file():
+            QMessageBox.warning(self, "PolyStudio", "Select an executable llama-server file.")
+            return False
+        llamacpp.set_executable(path)
+        self.refresh_models()
+        return True
 
     def install_managed(self):
         dialog = Welcome(self)
@@ -2661,11 +2831,11 @@ class Manager(QWidget):
         if not root or root == ROOT or self.busy() or self.downloading() or self.waiting:
             return
         if not is_install(root):
-            QMessageBox.warning(self, "PolyStrata", f"Installation missing at {root}.")
+            QMessageBox.warning(self, "PolyStudio", f"Installation missing at {root}.")
             return
         self.poll()
         if self.srv.get("source"):
-            QMessageBox.information(self, "PolyStrata", "Stop the server before switching installations.")
+            QMessageBox.information(self, "PolyStudio", "Stop the server before switching installations.")
             return
         if not self.confirm_edits():
             return
@@ -2695,7 +2865,7 @@ class Manager(QWidget):
     def reuse_model(self, path):
         if self.busy() or self.waiting:
             return
-        if not self.before_setup(f"Use {path} in this installation? Setup will create local settings and use "
+        if not self.before_setup(f"Use {path} with PolyStrata? PolyStrata will create local settings and use "
                                  "the existing model files. It may download or build the engine."):
             return
         self.discover.start_setup(("reuse", str(path)), Path(path).name, ["--custom-gguf", str(path), "--yes", "--no-start"])
@@ -2712,22 +2882,18 @@ class Manager(QWidget):
         self.refresh_models()
         if config and Path(config) in self.cards:
             self.choose_config(Path(config))
-        self.notice.setText("Installed. Press Start to load it.")
+        self.notice.setText("Model added to My models.")
         self.notice.show()
 
     def check_updates_quietly(self):
         """git fetch in the background (now and every hour): the update button shows how many changes are waiting."""
-        if self.checking or self.proc:
+        if self.checking or self.proc or not (STUDIO / ".git").exists():
             return
         self.checking = True
-
-        def work():
-            n = [count_updates(d) for d in repos()]
-            return None if None in n else sum(n)
-        self.background.run(work, lambda n: self.show_updates(None if isinstance(n, Exception) else n))
+        self.background.run(lambda: count_updates(STUDIO), lambda n: self.show_updates(None if isinstance(n, Exception) else n))
 
     def show_update_note(self):
-        """When PolyStrata was last checked for updates, and what was found, in words that stay current."""
+        """When PolyStudio was last checked for updates, and what was found, in words that stay current."""
         if not self.update_state:
             self.update_note.setText("Checking for updates…" if self.checking else "")
             return
@@ -2750,63 +2916,48 @@ class Manager(QWidget):
         self.show_update_note()
         when = time.strftime("%H:%M")
         if n is None:
-            self.update_btn.setText("  Update PolyStrata")
+            self.update_btn.setText(self.update_label)
             self.update_btn.setToolTip(f"Couldn’t check for updates at {when}. Studio will try again in an hour.")
         else:
-            self.update_btn.setText(f"  Update PolyStrata ({n})" if n else "  Update PolyStrata")
-            self.update_btn.setToolTip(f"{n} new change{'s' if n != 1 else ''} to PolyStrata or this app on GitHub (checked {when}). "
+            self.update_btn.setText(self.update_label + (f" ({n})" if n else ""))
+            self.update_btn.setToolTip(f"{n} new change{'s' if n != 1 else ''} to PolyStudio on GitHub (checked {when}). "
                                        "Use the refresh button to list them." if n else f"Up to date (checked {when}).")
         f = self.update_btn.font()
         f.setBold(bool(n))
         self.update_btn.setFont(f)
 
     def check_updates(self):
-        names = ["PolyStrata", "PolyStrata Studio"]
-        self.run(sys.executable, ["-c", "import subprocess as s, sys\n"         # Python, not sh: Windows has no sh
-                                  "bad = 0\n"
-                                  "for name, d in zip(sys.argv[1::2], sys.argv[2::2]):\n"
-                                  "    git = lambda *a, **k: s.run(['git', '-C', d, *a], **k)\n"
-                                  "    if git('fetch', '-q').returncode:\n"
-                                  "        bad = 1\n"
-                                  "        continue\n"
-                                  "    n = git('rev-list', '--count', 'HEAD..@{u}', capture_output=True, text=True).stdout.strip()\n"
-                                  "    print(f'\\n{name}: {n} new change(s) on GitHub', flush=True)\n"
-                                  "    bad |= git('log', '--oneline', '--no-decorate', 'HEAD..@{u}').returncode\n"
-                                  "sys.exit(bad)",
-                                  *[x for n, d in zip(names, repos()) for x in (n, str(d))]],
-                 "Check for updates", refresh=False)
+        self.run("git", ["-C", str(STUDIO), "fetch", "-q"], "Check PolyStudio updates", refresh=False,
+                 then=lambda code: None if code else self.run(
+                     "git", ["-C", str(STUDIO), "log", "--oneline", "--no-decorate", "HEAD..@{u}"],
+                     "PolyStudio changes", refresh=False, append=True))
 
-    def update(self):
-        running = self.srv.get("loaded")                # the update stops it; it starts again on the new engine
-        if self.before_setup():
-            self.run("setup", ["--update"], "Update PolyStrata",
-                     then=lambda code: self.update_studio(code, running and running.name))
-
-    def update_studio(self, setup_code, restart=None):
-        """After PolyStrata's update: pulls this app's own clone, starts the model the update stopped, and offers a
-        restart when this app's files are not the ones it runs."""
-        old_engine = "strata-poly was NOT updated" in self.setup_log.toPlainText()   # no release of this source yet
+    def update_polystrata(self):
+        running = self.srv.get("loaded") if self.srv.get("runtime") != "llama.cpp" else None
 
         def after(code):
-            at = time.strftime("%H:%M")
-            failed = code or setup_code
-            self.update_result = (RED, f"Update failed at {at}: the log says why") if failed else \
-                (AMBER, f"Updated at {at}, but the engine stays on the older version until a ready-made one is "
-                        "released: it still works") if old_engine else None
+            if not code and "strata-poly was NOT updated" in self.setup_log.toPlainText():
+                QMessageBox.information(self, "PolyStudio", "PolyStrata kept the previous engine. See Activity for details.")
+            if running and not code:
+                self.refresh_models()
+                if running in self.cards:
+                    self.choose_config(running)
+                    if self.cur == running:
+                        self.start()
+
+        if self.before_setup("Update PolyStrata?"):
+            self.run("setup", ["--update"], "Update PolyStrata", then=after)
+
+    def update_studio(self):
+        def after(code):
+            self.update_result = (RED, "PolyStudio update failed. See Activity.") if code else None
             self.show_update_note()
-            p, _ = self.by_name(restart)
-            if p and not failed:
-                self.choose_config(p)
-                if self.cur == p:
-                    self.start()
             if studio_code() != STUDIO_CODE and QMessageBox.question(
-                    self, "PolyStrata", "PolyStrata Studio was updated. Restart it now?") == QMessageBox.StandardButton.Yes:
+                    self, "PolyStudio", "PolyStudio was updated. Restart it now?") == QMessageBox.StandardButton.Yes:
                 if self.close():
                     QProcess.startDetached(sys.executable, sys.orig_argv[1:])
-        if STUDIO not in repos():
-            return after(0)
-        self.run("git", ["-C", str(STUDIO), "pull", "--ff-only"], "Update PolyStrata Studio", refresh=False, then=after,
-                 append=True)
+
+        self.run("git", ["-C", str(STUDIO), "pull", "--ff-only"], "Update PolyStudio", refresh=False, then=after)
 
     def add_model(self):
         path, _ = QFileDialog.getOpenFileName(self, "First file of the model (…-00001-of-0000N.gguf or a single .gguf)",
@@ -2815,24 +2966,43 @@ class Manager(QWidget):
             return
         absent = [f.name for f in shards(path) if not f.is_file()]
         if absent:
-            QMessageBox.warning(self, "PolyStrata", "That folder doesn't have every file of the model:\n" + "\n".join(absent))
+            QMessageBox.warning(self, "PolyStudio", "That folder doesn't have every file of the model:\n" + "\n".join(absent))
             return
-        self.setup(["--custom-gguf", path, "--yes", "--no-start"], "Add model")   # setup picks what fits this machine
+        runtime = "llama.cpp"
+        if is_install(ROOT):
+            known = (self.discover.cat or {}).get("architectures") or []
+            arch = gguf_meta(path).get("general.architecture")
+            prefer_poly = self.discover.default_runtime() == "polystrata" and (not known or not arch or arch in known)
+            runtime, ok = QInputDialog.getItem(self, "Import GGUF", "Runtime", ["llama.cpp", "PolyStrata"],
+                                               int(prefer_poly), False)
+            if not ok:
+                return
+        self.import_gguf(path, runtime)
+
+    def import_gguf(self, path, runtime):
+        if runtime == "PolyStrata":
+            self.setup(["--custom-gguf", path, "--yes", "--no-start"], "Add model to PolyStrata")
+        elif llamacpp.executable() or self.choose_llama():
+            try:
+                self.model_added(llamacpp.register(path))
+            except (OSError, ValueError) as e:
+                QMessageBox.warning(self, "PolyStudio", str(e))
 
     def remove_model(self):
         p, c = self.selected()
         if not c:
             return
-        name = f"{p.name} ({profile_context(c)})" if len(self.cards[p].paths) > 1 else label_of(p, c)
-        if QMessageBox.question(self, "PolyStrata", f"Remove {name} from the list?\n"
-                                         "Its model files stay on disk; the settings move to terminal/removed-configs.") \
+        name = f"{label_of(p, c)} · {c.get('runtime', 'PolyStrata')} · {profile_context(c)}"
+        dest = p.parent / "removed-configs"
+        if QMessageBox.question(self, "PolyStudio", f"Remove {name} from the list?\n"
+                                         f"Its model files stay on disk. Settings move to {dest}.") \
                 != QMessageBox.StandardButton.Yes:
             return
         if self.srv.get("loaded") == p:
             self.stop_server()
-        dest = TERM / "removed-configs"
         dest.mkdir(exist_ok=True)
-        for f in (p, *(TERM / f"run-{p.stem.removeprefix('strata-')}.{x}" for x in ("sh", "bat"))):
+        scripts = [] if c.get("runtime") else [TERM / f"run-{p.stem.removeprefix('strata-')}.{x}" for x in ("sh", "bat")]
+        for f in (p, *scripts):
             if f.exists():
                 f.replace(dest / f.name)
         self.refresh_models()
@@ -2843,7 +3013,7 @@ class Manager(QWidget):
 
     def confirm_edits(self):
         if self.dirty():
-            b = QMessageBox.question(self, "PolyStrata", "Save your changes before continuing?",
+            b = QMessageBox.question(self, "PolyStudio", "Save your changes before continuing?",
                                      QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
                                      | QMessageBox.StandardButton.Cancel)
             return b == QMessageBox.StandardButton.Discard or (b == QMessageBox.StandardButton.Save and self.save())
@@ -2854,7 +3024,7 @@ class Manager(QWidget):
         if active:
             n = len(active)
             what = "A download or setup is" if n == 1 else f"{n} downloads or setups are"
-            if QMessageBox.question(self, "PolyStrata", f"{what} still running. Stop {'it' if n == 1 else 'them'} and close? "
+            if QMessageBox.question(self, "PolyStudio", f"{what} still running. Stop {'it' if n == 1 else 'them'} and close? "
                                     "Downloading again later continues where it stopped.") != QMessageBox.StandardButton.Yes:
                 e.ignore()
                 return
@@ -2892,15 +3062,11 @@ if __name__ == "__main__":
         import ctypes
         ctypes.windll.kernel32.FreeConsole()
     app = QApplication(sys.argv)
+    app.setApplicationName("PolyStudio")
     sys.excepthook = lambda *e: traceback.print_exception(*e)   # PyQt6 would close the app on an error in any callback
     app.setStyle("Fusion")                              # draws every widget itself, so the dark theme looks the same on any desktop
     app.setDesktopFileName("polystrata-studio")
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().with_name("polystrata-studio.svg"))))
     app.setStyleSheet(style())
-    if not is_install(ROOT):
-        welcome = Welcome()
-        if not welcome.exec():
-            sys.exit(0)
-        set_root(welcome.target)
     open_manager()
     sys.exit(app.exec())
